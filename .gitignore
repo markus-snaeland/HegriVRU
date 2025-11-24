@@ -15,7 +15,6 @@ env/
 
 # Node / frontend artifacts
 node_modules/
-package-lock.json
 npm-debug.log*
 
 # Build / distribution outputs
@@ -23,6 +22,7 @@ build/
 dist/
 *.egg-info/
 *.spec
+HegriVRU/_git_inner_backup/
 
 # IDE / editor settings
 .vscode/
