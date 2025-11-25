@@ -1,0 +1,26 @@
+# Bytecode artifacts
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+.venv*/
+venv/
+env/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+
+# Editor settings
+.vscode/
+.idea/
+
+# Node/JS assets
+node_modules/
+
+# OS clutter
+.DS_Store
+Thumbs.db
