@@ -228,8 +228,8 @@ if __name__ == "__main__":
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-    from HegriVRU.primitives.analytic_3d import AnalyticSphere3D
-    from HegriVRU.oracles.analytic import AnalyticSnellOracle3D
+    from src.primitives.analytic_3d import AnalyticSphere3D
+    from src.oracles.analytic import AnalyticSnellOracle3D
 
     # Create test scene: sphere at (0, 0, 5) with radius 1.0
     sphere = AnalyticSphere3D(

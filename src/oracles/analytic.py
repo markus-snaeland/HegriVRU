@@ -16,19 +16,21 @@ import sys
 from pathlib import Path
 
 # Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent.parent)) # Root
+sys.path.insert(0, str(Path(__file__).parent.parent))        # Src
 
-from HegriVRU.core.contracts import (
-    IPhysicsOracle,
+from src.core.contracts import (
+    ISymplecticOracle,
     IPrimitiveAnchor
 )
 from manifold_engine.core.data_structures import (
     WavePacket3D,
-    RoutingTensor3D
+    RoutingTensor3D,
+    PhaseTopology
 )
 
 
-class AnalyticSnellOracle2D(IPhysicsOracle):
+class AnalyticSnellOracle2D(ISymplecticOracle):
     """
     Analytic Snell's Law Oracle for 2D Primitives
     
@@ -52,12 +54,12 @@ class AnalyticSnellOracle2D(IPhysicsOracle):
         self.total_time = 0.0
     
     # ========================================================================
-    # IPhysicsOracle Implementation
+    # ISymplecticOracle Implementation
     # ========================================================================
     
-    def query_routing(self, query: WavePacket3D) -> RoutingTensor3D:
+    def query_flow(self, query: WavePacket3D) -> RoutingTensor3D:
         """
-        Query oracle for exact optical routing.
+        Query oracle for exact Symplectic Flow (Hamiltonian evolution).
         """
         start_time = time.perf_counter()
         
@@ -76,6 +78,34 @@ class AnalyticSnellOracle2D(IPhysicsOracle):
         self.total_time += (end_time - start_time)
         
         return routing
+
+    def excavate_corridors(
+        self, 
+        emitters: WavePacket3D, 
+        sensor_view: WavePacket3D
+    ) -> PhaseTopology:
+        """
+        Single primitive cannot excavate corridors. 
+        Returns empty topology or raises error.
+        """
+        raise NotImplementedError("AnalyticSnellOracle2D wraps a single primitive. Use SymplecticSceneOracle for scene-level operations.")
+
+    def paint_hitzone(
+        self, 
+        sensor_rays: WavePacket3D, 
+        contributor_set: set
+    ) -> set:
+        """
+        Conservative Hitzone Painting.
+        """
+        # Check intersection with primitive
+        lod = torch.ones(len(sensor_rays), device=self.device)
+        routing = self.primitive.query_manifold(sensor_rays, lod)
+        
+        if routing.hit_mask.any():
+            contributor_set.add(self.primitive)
+            
+        return contributor_set
     
     def get_computational_cost(self) -> float:
         """
@@ -114,7 +144,7 @@ class AnalyticSnellOracle2D(IPhysicsOracle):
         )
 
 
-class AnalyticSnellOracle3D(IPhysicsOracle):
+class AnalyticSnellOracle3D(ISymplecticOracle):
     """
     Analytic Snell's Law Oracle for 3D Primitives.
     """
@@ -135,12 +165,12 @@ class AnalyticSnellOracle3D(IPhysicsOracle):
         self.total_time = 0.0
 
     # ========================================================================
-    # IPhysicsOracle Implementation
+    # ISymplecticOracle Implementation
     # ========================================================================
     
-    def query_routing(self, query: WavePacket3D) -> RoutingTensor3D:
+    def query_flow(self, query: WavePacket3D) -> RoutingTensor3D:
         """
-        Query oracle for exact 3D optical routing.
+        Query oracle for exact 3D Symplectic Flow.
         """
         start_time = time.perf_counter()
         
@@ -152,6 +182,34 @@ class AnalyticSnellOracle3D(IPhysicsOracle):
         self.total_time += (end_time - start_time)
         
         return routing
+
+    def excavate_corridors(
+        self, 
+        emitters: WavePacket3D, 
+        sensor_view: WavePacket3D
+    ) -> PhaseTopology:
+        """
+        Single primitive cannot excavate corridors. 
+        Returns empty topology or raises error.
+        """
+        raise NotImplementedError("AnalyticSnellOracle3D wraps a single primitive. Use SymplecticSceneOracle for scene-level operations.")
+
+    def paint_hitzone(
+        self, 
+        sensor_rays: WavePacket3D, 
+        contributor_set: set
+    ) -> set:
+        """
+        Conservative Hitzone Painting.
+        """
+        # Check intersection with primitive
+        lod = torch.ones(len(sensor_rays), device=self.device)
+        routing = self.primitive.query_manifold(sensor_rays, lod)
+        
+        if routing.hit_mask.any():
+            contributor_set.add(self.primitive)
+            
+        return contributor_set
 
     def get_computational_cost(self) -> float:
         """Return average query time in seconds."""
@@ -196,7 +254,7 @@ def test_analytic_snell_oracle():
     print("="*60)
     
     # Import primitive
-    from HegriVRU.primitives.analytic_2d import AnalyticCircle2D
+    from src.primitives.analytic_2d import AnalyticCircle2D
     
     # Create primitive and oracle
     device = torch.device('cpu')
@@ -226,7 +284,7 @@ def test_analytic_snell_oracle():
         device=device
     )
     
-    response = oracle.query_routing(query)
+    response = oracle.query_flow(query)
     
     print(f"  Hit: {response.hit_mask[0].item()}")
     print(f"  Next direction: {response.next_direction[0].tolist()}")
@@ -255,7 +313,7 @@ def test_analytic_snell_oracle():
         device=device
     )
     
-    response_batch = oracle.query_routing(query_batch)
+    response_batch = oracle.query_flow(query_batch)
     
     hits = response_batch.hit_mask.sum().item()
     print(f"  Hits: {hits}/{N} ({hits/N*100:.1f}%)")
@@ -276,7 +334,7 @@ def test_analytic_snell_oracle():
     print("Testing AnalyticSnellOracle3D")
     print("="*60)
 
-    from HegriVRU.primitives.analytic_3d import AnalyticSphere3D
+    from src.primitives.analytic_3d import AnalyticSphere3D
 
     sphere = AnalyticSphere3D(center=[0.0, 0.0, 5.0], radius=1.0, ior=1.5, device=device)
     oracle_3d = AnalyticSnellOracle3D(sphere, device=device)
@@ -301,7 +359,7 @@ def test_analytic_snell_oracle():
         device=device
     )
 
-    response_3d = oracle_3d.query_routing(query_3d)
+    response_3d = oracle_3d.query_flow(query_3d)
     print("\n[Test 1] Single 3D query")
     print(f"  Hit: {response_3d.hit_mask[0].item()}")
     print(f"  Next direction: {response_3d.next_direction[0].tolist()}")

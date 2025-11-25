@@ -18,12 +18,14 @@ import sys
 from pathlib import Path
 
 # Add project root to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+# sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent)) # Add src to path
 
 from manifold_engine.core.data_structures import (
     WavePacket3D,
     RoutingTensor3D,
-    AABB
+    AABB,
+    PhaseTopology
 )
 
 # ==============================================================================
@@ -138,26 +140,77 @@ class IPrimitiveAnchor(ABC):
 
 
 # ==============================================================================
-# ORACLE INTERFACE (TRAINING-TIME PHYSICS SOLVER)
+# SYMPLECTIC ORACLE INTERFACE (HAMILTONIAN FLOW SOLVER)
 # ==============================================================================
 
-class IPhysicsOracle(ABC):
+class ISymplecticOracle(ABC):
     """
-    Physics Oracle Interface
+    Symplectic Oracle Interface
     
-    Abstract layer for training-time ground truth providers.
+    Abstract layer for training-time Hamiltonian Flow solvers.
+    Provides exact ground truth for:
+    1. Optical Routing (Symplectic Flow)
+    2. Manifold Discovery (Lagrangian Intersection)
+    3. Phase Topology (Corridor Excavation)
     """
     
     @abstractmethod
-    def query_routing(self, query: WavePacket3D) -> RoutingTensor3D:
+    def query_flow(self, query: WavePacket3D) -> RoutingTensor3D:
         """
-        Query oracle for exact optical routing.
+        Query oracle for exact Symplectic Flow (Hamiltonian evolution).
         
+        Solves:
+            H(x, p) = 1/2(|p|² - n²(x)) = 0
+            dx/dt = p
+            dp/dt = n∇n
+            
         Args:
-            query: WavePacket3D
+            query: WavePacket3D (Initial State)
         
         Returns:
-            RoutingTensor3D with exact routing
+            RoutingTensor3D (Final State on Boundary)
+        """
+        pass
+    
+    @abstractmethod
+    def excavate_corridors(
+        self, 
+        emitters: WavePacket3D, 
+        sensor_view: WavePacket3D
+    ) -> PhaseTopology:
+        """
+        Perform Manifold Discovery via Gradient Descent on Action.
+        
+        "Digs out corridors" by finding Stationary Phase Paths connecting
+        emitters and sensors.
+        
+        Args:
+            emitters: WavePacket3D representing light sources (Pilot Wave)
+            sensor_view: WavePacket3D representing sensor rays (Greedy Surfers)
+            
+        Returns:
+            PhaseTopology: The excavated 3D flow network.
+        """
+        pass
+        
+    @abstractmethod
+    def paint_hitzone(
+        self, 
+        sensor_rays: WavePacket3D, 
+        contributor_set: set
+    ) -> set:
+        """
+        Conservative Hitzone Painting.
+        
+        Expands the sensor rays into "Thick Cones" and paints any
+        potential contributors (specular/refractive objects) into the set.
+        
+        Args:
+            sensor_rays: The primary rays to expand.
+            contributor_set: The current set of active primitives.
+            
+        Returns:
+            Updated contributor_set including painted objects.
         """
         pass
     

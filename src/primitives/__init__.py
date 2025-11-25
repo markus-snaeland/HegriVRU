@@ -4,8 +4,11 @@ HegriVRU Primitives
 Contract-compliant geometric primitives implementing IPrimitiveAnchor.
 """
 
-from .circle_2d import AnalyticCircle2D
+from .analytic_3d import AnalyticSphere3D, AnalyticBox3D
+from .csg import CSGSphereSubtraction
 
 __all__ = [
-    'AnalyticCircle2D'
+    'AnalyticSphere3D',
+    'AnalyticBox3D',
+    'CSGSphereSubtraction'
 ]

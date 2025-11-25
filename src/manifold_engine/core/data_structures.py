@@ -46,6 +46,9 @@ class WavePacket3D:
     lumen_accum: Tensor      # [B, K] - Accumulated contribution per spectral band
     lumen_threshold: float   # Termination threshold (default: 1/255 for 8-bit)
     
+    # Wave/Quantum Properties (NEW - Feynman's Dream)
+    polarization: Optional[Tensor] = None # [B, 3] - Normalized Electric Field Vector (Linear Pol) or Stokes
+
     # Device Management
     device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype: torch.dtype = torch.float32
@@ -61,6 +64,7 @@ class WavePacket3D:
             phase=self.phase.to(device),
             amplitude=self.amplitude.to(device),
             coherence_mask=self.coherence_mask.to(device),
+            polarization=self.polarization.to(device) if self.polarization is not None else None,
             lumen_accum=self.lumen_accum.to(device),
             lumen_threshold=self.lumen_threshold,
             device=device,
@@ -78,6 +82,9 @@ class WavePacket3D:
         assert self.phase.shape == (B, 1), f"Phase shape mismatch: {self.phase.shape}"
         assert self.amplitude.shape == self.wavelengths.shape, f"Amplitude shape mismatch: {self.amplitude.shape}"
         assert self.coherence_mask.shape == (B, 1), f"Coherence mask shape mismatch: {self.coherence_mask.shape}"
+        
+        if self.polarization is not None:
+            assert self.polarization.shape == (B, 3), f"Polarization shape mismatch: {self.polarization.shape}"
 
         # Ensure directions are normalized
         norms = torch.norm(self.directions, dim=-1, keepdim=True)
@@ -134,6 +141,7 @@ class WavePacket3D:
             phase=self.phase,
             amplitude=new_amplitude,
             coherence_mask=self.coherence_mask,
+            polarization=self.polarization,
             lumen_accum=new_lumen,
             lumen_threshold=self.lumen_threshold,
             device=self.device,
@@ -195,10 +203,16 @@ class RoutingTensor3D:
     
     # Material Reference
     material_id: Tensor         # [B, 1] - Pointer to material field latent code
+
+    angular_divergence: Optional[Tensor] = None # [B, 1] - Lipschitz constant δθ (Ticket Price) - REQUIRED for Manifold
     
     # Wave/Quantum Metrics (NEW - Feynman's Dream)
     phase_shift: Optional[Tensor] = None         # [B, 1] - Phase shift δφ (OPL * k)
     optical_path_length: Optional[Tensor] = None # [B, 1] - OPL ∫ n(s) ds
+    
+    # Polarization (Pure Wave Theory)
+    next_polarization: Optional[Tensor] = None   # [B, 3] - Transformed polarization vector P_out
+    jones_matrix: Optional[Tensor] = None        # [B, 2, 2] - Local Jones matrix for polarization change
     
     # Optional Advanced Features
     fresnel_coeff: Optional[Tensor] = None  # [B, 1] - Reflection coefficient
@@ -325,6 +339,43 @@ class AABB:
         inside_min = (points >= self.min_corner).all(dim=-1)
         inside_max = (points <= self.max_corner).all(dim=-1)
         return inside_min & inside_max
+
+
+@dataclass
+class PhaseTopology:
+    """
+    The "Light Corridor" Map (PHASE_TOPOLOGY_GI.md).
+    
+    Represents the excavated flow network of light in the scene.
+    Used for O(1) Global Illumination lookup.
+    """
+    # Flow Field
+    flow_density: Tensor     # [W, H, D, 1] - μ: Light intensity/flux density
+    flow_direction: Tensor   # [W, H, D, 3] - ∇S: Gradient of phase (Poynting vector direction)
+    phase_variance: Tensor   # [W, H, D, 1] - σ²: Turbulence/Diffusivity (Light Leakage)
+    
+    # Spatial Metadata
+    grid_origin: Tensor      # [3] - World space origin of the grid
+    grid_spacing: float      # Voxel size in world units
+
+    # Diagnostic Data (Optional)
+    corridor_mask: Optional[Tensor] = None  # [W, H, D, 1] - Binary mask of active corridors
+    
+    def sample(self, positions: Tensor) -> Tuple[Tensor, Tensor, Tensor]:
+        """
+        Sample the topology at given world positions.
+        
+        Args:
+            positions: [B, 3] World space coordinates
+            
+        Returns:
+            density: [B, 1]
+            direction: [B, 3]
+            variance: [B, 1]
+        """
+        # Normalize positions to grid coordinates [-1, 1] for grid_sample
+        # Implementation detail: requires grid_sample logic
+        pass
 
 
 def dist_adapt_epsilon(

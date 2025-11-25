@@ -6,10 +6,10 @@ Physics-first architecture interfaces and data structures.
 
 from .contracts import (
     IPrimitiveAnchor,
-    IPhysicsOracle
+    ISymplecticOracle
 )
 
 __all__ = [
     'IPrimitiveAnchor',
-    'IPhysicsOracle'
+    'ISymplecticOracle'
 ]
