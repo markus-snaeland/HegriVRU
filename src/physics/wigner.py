@@ -21,6 +21,14 @@ class WignerTransformer:
     
     W(x, k) = Integral [ U(x + xi/2) * U*(x - xi/2) * exp(-i * k * xi) ] d_xi
     
+    The Wigner Distribution serves as a map of "Throughput" or "Radiance".
+    Values represent the energy density flowing through position x with momentum k.
+    
+    In the context of Backward Causality (Targeted Rendering):
+    - We query W(x, k_out) to determine the probability/weight of light
+      arriving from various directions k_in.
+    
+    
     Attributes:
         device: Torch device (CPU/CUDA)
     """

@@ -35,13 +35,14 @@ class NeuralHologramPrimitive(IPrimitiveAnchor):
     """
     Runtime primitive that replaces geometry with trained neural network.
     
-    At render time, this primitive:
-    1. Receives wave packets at its bounding box
-    2. Runs SIREN forward pass to predict optical routing
-    3. Returns RoutingTensor3D with O(1) complexity
+    At render time (Backward Causality Mode), this primitive:
+    1. Receives a "Demand" (Query Ray) at its bounding box from the Camera side.
+    2. Runs SIREN forward pass to predict where that light came from (Source side).
+    3. Returns the Source Vector and Throughput Weight (Wigner Magnitude).
     
-    The neural hologram "teleports" rays across the volume by predicting
-    the exit direction and optical properties without simulating the physics.
+    The neural hologram "teleports" queries across the volume, answering:
+    "To see pixel X, you need light from direction Y with attenuation Z."
+    
     
     Attributes:
         model: Trained NeuralHologram3D network

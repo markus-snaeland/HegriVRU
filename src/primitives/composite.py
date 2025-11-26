@@ -23,6 +23,8 @@ from src.manifold_engine.core.data_structures import (
     AABB
 )
 
+from src.training.sampling import SamplingConfig
+
 class CompositePrimitive(IPrimitiveAnchor):
     """
     CSG Union of optical primitives via nearest-surface routing.
@@ -34,6 +36,59 @@ class CompositePrimitive(IPrimitiveAnchor):
         
         self.primitives = primitives
         self.device = primitives[0].device
+
+    def distill(self, config: SamplingConfig = None) -> 'NeuralHologramPrimitive':
+        """
+        Distill this composite into a Neural Hologram.
+        
+        Orchestrates the training process:
+        1. Generate comprehensive training data (Adaptive Sampling).
+        2. Train SIREN student model.
+        3. Return runtime primitive.
+        """
+        from src.manifold_engine.distillery.trainer import HologramTrainer
+        from src.primitives.neural_hologram_primitive import NeuralHologramPrimitive
+        
+        config = config or SamplingConfig(device=self.device)
+        
+        # 1. Initialize Trainer
+        trainer = HologramTrainer(device=self.device)
+        trainer.teacher_object = self
+        trainer.aabb = self.get_spatial_bound()
+        
+        # 2. Generate Data (The "Ticket Price")
+        # This uses PhaseSpaceSampler internally
+        print(f"Distilling composite... (Adaptive Sampling: {config.use_adaptive})")
+        result = trainer.generate_adaptive_dataset(config)
+        print(result)
+        
+        if trainer.train_inputs is None:
+            raise RuntimeError("Failed to generate training data")
+            
+        # 3. Train Model
+        # Input 7D -> Output 4D (Routing)
+        trainer.initialize_model(hidden_dim=256, layers=5)
+        
+        print("Training SIREN...")
+        epochs = 500 # Default for distillation
+        for i in range(epochs):
+            loss = trainer.train_epoch()
+            if i % 100 == 0:
+                print(f"  Epoch {i}: Loss = {loss:.6f}")
+                
+        # 4. Create Primitive
+        metadata = {
+            'source': 'CompositePrimitive',
+            'epochs': epochs,
+            'final_loss': trainer.loss_history[-1] if trainer.loss_history else 0.0
+        }
+        
+        return NeuralHologramPrimitive(
+            model=trainer.model,
+            bounds=trainer.aabb,
+            metadata=metadata,
+            device=self.device
+        )
 
     def get_spatial_bound(self) -> AABB:
         """Union of all primitive bounding boxes."""

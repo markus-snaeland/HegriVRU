@@ -25,6 +25,7 @@ from src.alchemy.materials import MaterialProfile, MaterialLibrary
 from src.alchemy.ingestion import ThreeMFImporter # Actual importer
 from src.core.contracts import IPrimitiveAnchor # Base class for primitives
 from src.training.wdf_data_generator import WDFDataGenerator, WDFTrainingConfig
+from src.training.sampling import PhaseSpaceSampler, SamplingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +346,134 @@ class HologramTrainer:
             targets_omega
         ], dim=1).float()
         
-        return f"Success: Generated {len(self.train_inputs)} WDF samples (Phase-Space)."
+            return f"Success: Generated {len(self.train_inputs)} WDF samples (Phase-Space)."
+
+    def generate_adaptive_dataset(self, config: SamplingConfig = None):
+        """
+        Generate training data using Adaptive Phase-Space Sampling ("Ticket Price").
+        
+        1. Pilot Pass: Coarse sampling of AABB faces + hemispheres.
+        2. Simulation: Query Oracle.
+        3. Analysis: Compute Jacobian (delta_omega) and variance.
+        4. Refinement: Subdivide high-frequency regions.
+        5. Simulation: Query Oracle for refined rays.
+        6. Compilation: Merge all data into training set.
+        """
+        if self.teacher_object is None:
+            return "Error: No teacher object loaded."
+            
+        config = config or SamplingConfig(device=self.device)
+        sampler = PhaseSpaceSampler(self.teacher_object, config)
+        
+        logger.info("Phase 1: Pilot Sampling...")
+        pilot_rays = sampler.generate_pilot_batch()
+        
+        # Helper to simulate rays through the object
+        def simulate(rays: WavePacket3D):
+            N = rays.origins.shape[0]
+            lod = torch.ones(N, device=self.device)
+            
+            # 1. Intersection & Routing
+            routing = self.teacher_object.query_manifold(rays, lod)
+            
+            # 2. Filter hits
+            # We only learn from rays that interact (or pass through if we model transparent volume)
+            # But here we want the IO mapping.
+            # If a ray misses, the mapping is Identity (d_out = d_in).
+            # We should include misses if we want the hologram to handle the AABB fully!
+            # Yes, AABB "Event Horizon" means we must handle everything entering it.
+            
+            # However, for efficiency, we often skip misses in training if the runtime checks AABB intersection first.
+            # But the primitive *is* the AABB wrapper.
+            # If we want correct gradients at silhouette, we need misses too?
+            # Or we rely on AABB intersection check at runtime.
+            # Let's stick to HITS for now to focus capacity on the object.
+            
+            # For Emitter/Reflector training, the logic is specific.
+            # This method is generic "Routing" training (Input Ray -> Output Ray).
+            # It maps to NeuralHologram3D.
+            
+            # Note: Current trainer assumes NeuralHologram3D (Routing).
+            # Future Emitter/Reflector trainers will be different classes or methods.
+            
+            return routing
+
+        logger.info(f"  Simulating {len(pilot_rays)} pilot rays...")
+        pilot_routing = simulate(pilot_rays)
+        
+        # Analyze
+        if config.use_adaptive:
+            logger.info("Phase 2: Adaptive Analysis...")
+            metrics = sampler.analyze_batch(pilot_rays, pilot_routing)
+            refine_mask = metrics['refine_mask']
+            
+            n_refine = refine_mask.sum().item()
+            logger.info(f"  Identified {n_refine} rays for refinement ({100*n_refine/len(pilot_rays):.1f}%)")
+            
+            if n_refine > 0:
+                logger.info("Phase 3: Refinement...")
+                refined_rays = sampler.subdivide_and_resample(pilot_rays, refine_mask)
+                
+                logger.info(f"  Simulating {len(refined_rays)} refined rays...")
+                refined_routing = simulate(refined_rays)
+                
+                # Merge results
+                # We keep pilot rays (coarse coverage) AND refined rays (detail)
+                # Alternatively, discard parents of refined rays? 
+                # Keeping both is fine, essentially importance sampling.
+                
+                # Concatenate Inputs
+                final_origins = torch.cat([pilot_rays.origins, refined_rays.origins], dim=0)
+                final_directions = torch.cat([pilot_rays.directions, refined_rays.directions], dim=0)
+                final_wavelengths = torch.cat([pilot_rays.wavelengths, refined_rays.wavelengths], dim=0)
+                
+                # Concatenate Outputs
+                final_next_dir = torch.cat([pilot_routing.next_direction, refined_routing.next_direction], dim=0)
+                final_delta_omega = torch.cat([pilot_routing.delta_omega, refined_routing.delta_omega], dim=0)
+                final_hit = torch.cat([pilot_routing.hit_mask, refined_routing.hit_mask], dim=0)
+            else:
+                # No refinement needed
+                final_origins = pilot_rays.origins
+                final_directions = pilot_rays.directions
+                final_wavelengths = pilot_rays.wavelengths
+                final_next_dir = pilot_routing.next_direction
+                final_delta_omega = pilot_routing.delta_omega
+                final_hit = pilot_routing.hit_mask
+        else:
+            # No adaptive
+            final_origins = pilot_rays.origins
+            final_directions = pilot_rays.directions
+            final_wavelengths = pilot_rays.wavelengths
+            final_next_dir = pilot_routing.next_direction
+            final_delta_omega = pilot_routing.delta_omega
+            final_hit = pilot_routing.hit_mask
+            
+        # Filter to Hits
+        hit_mask = final_hit.squeeze()
+        if not hit_mask.any():
+            return "Warning: No rays hit the object."
+            
+        valid_origins = final_origins[hit_mask]
+        valid_dirs = final_directions[hit_mask]
+        valid_waves = final_wavelengths[hit_mask]
+        valid_next_dir = final_next_dir[hit_mask]
+        valid_omega = final_delta_omega[hit_mask]
+        
+        # Format for training
+        # Input: (x, y, z, dx, dy, dz, lambda)
+        self.train_inputs = torch.cat([
+            valid_origins,
+            valid_dirs,
+            valid_waves
+        ], dim=1).float()
+        
+        # Target: (out_dx, out_dy, out_dz, delta_omega)
+        self.train_targets = torch.cat([
+            valid_next_dir,
+            valid_omega
+        ], dim=1).float()
+        
+        return f"Success: Generated {len(self.train_inputs)} adaptive samples."
 
     def debug_trace_ray(self, x, y, angle_x, angle_y):
         """

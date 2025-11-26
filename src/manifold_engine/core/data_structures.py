@@ -378,6 +378,26 @@ class PhaseTopology:
         pass
 
 
+@dataclass
+class IlluminationResult:
+    """
+    Result of a hologram illumination query.
+    
+    Used by Emitter Holograms to answer: "What light do you send to P?"
+    """
+    intensity: Tensor        # [N, 1] - Radiance/Flux magnitude
+    color: Tensor            # [N, 3] - RGB Color (or [N, K] spectral)
+    incident_direction: Tensor # [N, 3] - Direction FROM hologram TO point P
+    
+    def __post_init__(self):
+        N = self.intensity.shape[0]
+        assert self.intensity.shape == (N, 1)
+        # Color: flexible, but usually 3 (RGB) or K (Spectral)
+        # Direction: [N, 3], normalized
+        norms = torch.norm(self.incident_direction, dim=-1)
+        assert torch.allclose(norms, torch.ones_like(norms), atol=1e-4), "Incident direction must be normalized"
+
+
 def dist_adapt_epsilon(
     dists: Tensor,
     sizes: Tensor,

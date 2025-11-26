@@ -318,3 +318,50 @@ def validate_primitive_contract(primitive: IPrimitiveAnchor) -> dict:
         results['I6_error'] = str(e)
     
     return results
+
+
+# ==============================================================================
+# HOLOGRAM INTERFACE (RUNTIME ILLUMINATION)
+# ==============================================================================
+
+from manifold_engine.core.data_structures import IlluminationResult
+
+class IHologram(ABC):
+    """
+    Runtime Interface for Neural Holograms.
+    
+    Supports both Emitters (Forward Illumination) and Reflectors/Transmitters (Transfer).
+    """
+    
+    @abstractmethod
+    def illuminate(self, target_points: torch.Tensor) -> IlluminationResult:
+        """
+        Emitter Query: "What light do you send to these points?"
+        
+        Used for gathering direct illumination from Light Holograms.
+        
+        Args:
+            target_points: [N, 3] World space positions to illuminate.
+            
+        Returns:
+            IlluminationResult containing intensity, color, and incident direction.
+            For points not illuminated (e.g. occluded inside hologram logic), intensity is 0.
+        """
+        pass
+    
+    @abstractmethod
+    def transfer(self, surface_points: torch.Tensor, incident_light: IlluminationResult, view_direction: torch.Tensor) -> torch.Tensor:
+        """
+        Reflector/Transmitter Query: "Given incident light, what goes towards view?"
+        
+        Applies the learned Transfer Function (BRDF/BTDF/WDF slice).
+        
+        Args:
+            surface_points: [N, 3] Points on the surface where interaction happens.
+            incident_light: Light arriving at surface (from illuminate()).
+            view_direction: [N, 3] Direction towards the viewer/camera.
+            
+        Returns:
+            [N, 3] (or [N, K]) Outgoing radiance/color towards viewer.
+        """
+        pass

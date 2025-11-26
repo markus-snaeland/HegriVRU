@@ -67,17 +67,19 @@ Once trained, the `NeuralHologram` replaces the complex geometry in the scene.
 2.  **Replace**: Insert a `NeuralHologramPrimitive` at the same location.
 3.  **Proxy**: The primitive is geometrically a simple **AABB** (or OBB).
 
-### **3.2 The Runtime Loop**
-At render time, the `NeuralHologramPrimitive` handles wave packets directly:
+### **3.2 The Runtime Loop (Backward Causality)**
+At render time, the system operates via **Targeted Rendering** (Backward Tracing):
 
-1.  **Intersection**: Wave packet enters the `NeuralHologramPrimitive`'s bounding box.
-2.  **Inference**:
-    *   We run `model.forward(wave_packet_in)`.
-    *   This takes constant time $O(1)$ regardless of object complexity.
-3.  **Teleportation**:
-    *   The model predicts the exit direction and spread.
-    *   The wave packet is instantly moved to the exit face of the bounding box.
-    *   **Note**: For thin objects (holograms/lenses), we often treat them as "Thin Lens" approximations where $x_{out} \approx x_{in}$. For thick objects (volumetrics), the network must learn the spatial offset $x_{out} - x_{in}$.
+1.  **Causality Trigger**: A sensor pixel generates a "Demand" for light from a specific direction.
+2.  **Hologram Query**: The query ray hits a `NeuralHologramPrimitive`.
+3.  **Inverse Routing**:
+    *   We query the Hologram with the *outgoing* direction (View Vector).
+    *   The Hologram returns the *incoming* direction (Source Vector) and the **Throughput Weight** (Wigner Magnitude).
+    *   **Coherent Objects** (Lenses): Return a single deterministic direction.
+    *   **Diffuse Objects** (Snowman): Return a probability distribution of directions.
+4.  **Connection**: We connect the resulting vector to light sources. The final pixel intensity is `Source * Throughput`.
+
+**See [WIGNER_HOLOGRAPHY_DEEP_DIVE.md](WIGNER_HOLOGRAPHY_DEEP_DIVE.md) for full details.**
 
 **CRITICAL**: Rendering is done ONLY by Neural Holograms. The Oracle is never used at render time.
 
