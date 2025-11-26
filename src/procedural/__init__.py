@@ -33,3 +33,11 @@ from .terrain import (
     smooth_noise_3d,
 )
 
+from .juggling import (
+    JugglingBall,
+    JugglingPattern,
+    JugglingTrajectory,
+    JugglingBallsStatic,
+    create_juggling_balls,
+)
+
