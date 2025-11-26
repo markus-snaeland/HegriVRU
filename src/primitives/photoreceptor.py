@@ -174,3 +174,5 @@ class Photoreceptor(IPrimitiveAnchor):
     def delta_P(self, x: torch.Tensor, omega: torch.Tensor) -> torch.Tensor:
         return torch.ones(len(x), device=self.device)
 
+
+

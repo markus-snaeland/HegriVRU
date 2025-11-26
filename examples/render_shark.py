@@ -1,8 +1,10 @@
 """
-Render Shark Demo
-=================
+Shark Training Data Generation Demo
+====================================
 
-Renders the shark.3mf asset using the Hegri pipeline.
+Generates training data for the shark.3mf asset using the Oracle.
+NOTE: This is for TRAINING DATA GENERATION, not rendering.
+Actual rendering is done by Neural Holograms after training.
 """
 
 import torch
@@ -97,7 +99,7 @@ def run_demo():
         device=device
     )
     
-    logger.info("Testing single ray intersection...")
+    logger.info("Testing single wave packet intersection...")
     routing = object_primitive.query_manifold(test_packet, torch.ones(1, device=device))
     logger.info(f"Hit: {routing.hit_mask}")
     logger.info(f"Depth: {routing.geometric_depth}")
@@ -109,7 +111,7 @@ def run_demo():
     scheduler = OracleScheduler(manifold, device=device)
     
     # Create Initial WavePackets (Source)
-    N = 50000 # More rays for better resolution
+    N = 50000 # More wave packets for better training data coverage
     
     # Random points on source plane
     # Center sampling window around configured origin rather than the world origin
@@ -156,11 +158,11 @@ def run_demo():
         
     plt.figure(figsize=(10, 10))
     plt.imshow(rgb, cmap='inferno', origin='lower')
-    plt.title("Detector Output: Shark Transmission")
+    plt.title("Oracle Training Data: Shark Transmission (Ground Truth)")
     plt.colorbar(label="Intensity")
-    output_file = "shark_render.png"
+    output_file = "shark_training_data.png"
     plt.savefig(output_file)
-    logger.info(f"Saved result to {output_file}")
+    logger.info(f"Saved training data visualization to {output_file}")
 
 if __name__ == "__main__":
     run_demo()

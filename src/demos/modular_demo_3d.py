@@ -58,7 +58,7 @@ def run_modular_demo():
     H, W = 400, 400
     print(f"✓ Sensor: {W}x{H} pixels")
     
-    # Generate sensor rays (pinhole camera model)
+    # Generate wave packet directions (pinhole model for training data)
     # FOV = 60 degrees
     fov = 60.0
     focal_length = 0.5 / torch.tan(torch.tensor(fov * 0.5 * 3.14159 / 180.0))
@@ -69,7 +69,7 @@ def run_modular_demo():
         indexing='ij'
     )
     
-    # Ray directions: normalize(x, y, focal_length)
+    # Wave packet directions: normalize(x, y, focal_length)
     z = torch.full_like(x, focal_length.item())
     directions = torch.stack([x, y, z], dim=-1)
     directions = directions / torch.norm(directions, dim=-1, keepdim=True)
@@ -78,7 +78,7 @@ def run_modular_demo():
     flat_dirs = directions.reshape(-1, 3)
     flat_pos = torch.zeros_like(flat_dirs) # All rays start at (0,0,0)
     
-    print(f"✓ Generated {flat_dirs.shape[0]} sensor rays")
+    print(f"✓ Generated {flat_dirs.shape[0]} wave packet directions")
 
     # 4. Discover Manifold (The Algorithm)
     print("\n[Phase 1] Discovering Contribution Manifold...")
@@ -91,10 +91,10 @@ def run_modular_demo():
     manifold_mask = torch.zeros(num_rays, dtype=torch.bool, device=device)
     accumulated_importance = torch.zeros(num_rays, device=device)
     
-    # For the demo, we'll just use the oracle directly for a "ground truth" render
+    # For the demo, we'll just use the oracle directly for ground truth generation
     # instead of the full cone tracing discovery loop, to keep it fast and visual.
     # The 'discover_manifold_backward_3d' function is for *training data generation*.
-    # Here we want to *render* the scene to prove the components work.
+    # Here we visualize the oracle output to prove the components work.
     
     from manifold_engine.core.data_structures import WavePacket3D
     
@@ -126,7 +126,7 @@ def run_modular_demo():
         accumulated_importance[i:end] = routing.delta_omega.squeeze()
         
         if i % 40000 == 0:
-            print(f"  Processed {i}/{num_rays} rays...")
+            print(f"  Processed {i}/{num_rays} wave packets...")
 
     print(f"✓ Rendering complete.")
     print(f"✓ Manifold Sparsity: {manifold_mask.float().mean().item():.4f}")

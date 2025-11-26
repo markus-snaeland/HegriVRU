@@ -77,7 +77,7 @@ HegriVRU follows a strict **training vs. runtime separation**:
 
 **Runtime Phase (Physics-Free)**:
 - Query H_θ(x,ω,λ) → Direct pixel values
-- Zero physics computation (no ray tracing, no FDTD)
+- Zero physics computation at runtime
 - Deterministic O(1) per pixel
 
 ### The 6 Covenant Invariants
@@ -144,7 +144,7 @@ docs/                         # Theoretical documentation
 
 ### Wave-Manifold Formalism
 
-This is NOT traditional ray tracing. It's based on **symplectic field dynamics**:
+This is quantum-level wave simulation based on **symplectic field dynamics**:
 
 - Light propagation is governed by the **Optical Hamiltonian** in phase space
 - We solve for **Lagrangian intersections** (L_emitter ∩ L_sensor) rather than random sampling

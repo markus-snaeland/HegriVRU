@@ -1,7 +1,7 @@
 # HEGRI: The Volumetric Reality Engine - Manifesto
 
-**Version**: 2.1 (The Wave Optics Update)
-**Date**: November 25, 2025
+**Version**: 2.2 (The Wave Optics Update)
+**Date**: November 26, 2025
 **Paradigm**: Analytic Wave Optics / Exact Physics
 
 ---
@@ -12,7 +12,7 @@
 We do not start with the network. We start with the **Truth**.
 To train a network that is physically rigorous, we must first build a **Physics Oracle** that is theoretically complete.
 *   **No Shortcuts**: We do not cull branches based on heuristics.
-*   **No Approximations**: We do not use rasterization or ray-tracing hacks.
+*   **No Approximations**: We use quantum-level wave simulation, not rasterization or approximations.
 *   **Guaranteed Accuracy**: We use inside knowledge about primitives to prove we are not culling information (e.g., not culling branches that contribute less than $X Joules/$m^2).
 
 ---
@@ -61,7 +61,12 @@ The **Oracle** is the timeless engine that enforces the laws of physics. It does
 *   **Phase Coherence**: Tracks Optical Path Length rigorously ($d\phi = k \cdot n \cdot d$).
 *   **Conservation**: The Oracle ensures energy is never created or destroyed, only redirected or transformed.
 
-### **4.3 The Physical Layer (Measurement)**
+### **4.3 The Wave Optics Layer (Diffraction)**
+When ray approximations fail (at apertures, edges, and holograms), we switch to **Exact Field Propagation**.
+*   **Angular Spectrum Method (ASM)**: Solves the scalar wave equation exactly for planar interactions.
+*   **Ground Truth**: ASM provides the reference data to calibrate our stochastic ray models.
+
+### **4.4 The Physical Layer (Measurement)**
 We do not output pixels. We output **Measurements**.
 
 *   **Retinal Sensor**: A pure, object-oriented sensor composed of `Photoreceptors`.
@@ -91,10 +96,13 @@ We do not output pixels. We output **Measurements**.
 *   `oracle.py`: The `OracleScheduler` loop with Phase Tracking and Energy Conservation.
 *   `core/data_structures.py`: `WavePacket3D` (with `spread_omega`, `phase`, `amplitude`).
 
-### **6.3 Physical Layer (src/primitives/)**
+### **6.3 Wave Optics Layer (src/physics/)**
+*   `wave_optics.py`: **Angular Spectrum Solver** for rigorous planar field propagation.
+
+### **6.4 Physical Layer (src/primitives/)**
 *   `retinal_sensor.py`: The analytic sensor container.
 *   `photoreceptor.py`: The analytic integrating element.
-*   `diffraction_edge.py`: The Heisenberg Uncertainty primitive.
+*   `diffraction_edge.py`: The Heisenberg Uncertainty primitive (stochastic).
 
 ---
 

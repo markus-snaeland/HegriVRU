@@ -2,95 +2,103 @@
 Transmutation (Alchemy)
 =======================
 
-Provides utilities for convex decomposition of meshes (Lead -> Gold).
-This is critical for breaking down complex geometries into optically routable convex primitives.
+Provides utilities for decomposing complex meshes into a hierarchy of 
+Analytic Primitives (Gold/Diamond) and Convex Polyhedra (Lead).
+
+Strategy: Greedy Recursive Decomposition
+1. Attempt to fit exact analytic primitive to current volume.
+2. If fit is good -> Use it.
+3. If fit is bad -> Split volume (Spatial Split) and recurse.
+4. If max depth reached -> Fallback to Convex Polyhedron.
 """
 
 import trimesh
 import numpy as np
-from typing import List, Optional
+import torch
+from typing import List, Optional, Tuple, Union, Dict, Any
 import logging
 
 # Configure logging
 logger = logging.getLogger(__name__)
 
-def decompose_to_convex(mesh: trimesh.Trimesh, max_convex_hulls: int = 16) -> List[trimesh.Trimesh]:
+# Data structure to hold the decomposition result tree/list
+class TransmutationResult:
+    def __init__(self, primitive_type: str, params: Dict[str, Any], mesh_part: trimesh.Trimesh = None):
+        self.type = primitive_type
+        self.params = params
+        self.mesh_part = mesh_part # Kept only for adjacency graph computation, not for physics!
+
+def greedy_decompose(mesh: trimesh.Trimesh, depth: int = 0, max_depth: int = 4, tolerance: float = 0.02) -> List[TransmutationResult]:
     """
-    Decompose a mesh into a set of convex hulls.
-    
-    Tries to use V-HACD if available (best quality), falls back to 
-    iterative convex hull decomposition if not.
+    Recursively decompose mesh into analytic primitives or convex hulls.
     
     Args:
-        mesh: The input mesh to decompose.
-        max_convex_hulls: Target number of convex hulls (approximate).
+        mesh: Input mesh volume.
+        depth: Current recursion depth.
+        max_depth: Maximum split depth.
+        tolerance: Relative error tolerance for analytic fitting (2%).
         
     Returns:
-        List of convex trimesh.Trimesh objects.
+        List of TransmutationResult objects.
     """
-    
-    # Ensure mesh is watertight and has consistent normals
+    # 0. Cleanup
     if not mesh.is_watertight:
-        # Try to fix simple issues
         mesh.fill_holes()
-        if not mesh.is_watertight:
-            logger.warning("Mesh is not watertight even after hole filling. Decomposition may be poor.")
-            
-    # Try V-HACD via trimesh
-    try:
-        # Trimesh's convex_decomposition will try to use vhacd or testVHACD
-        # Note: This requires the vhacd binary to be in PATH or configured in trimesh
-        # If not present, it might raise an error or return a single hull depending on version
-        convex_parts = mesh.convex_decomposition(
-            maxhulls=max_convex_hulls,
-            resolution=100000,
-            volWeight=0.0,
-            concavity=0.0025,
-            planeDownsampling=4,
-            convexhullDownsampling=4,
-            alpha=0.05,
-            beta=0.05,
-            gamma=0.00125,
-            delta=0.05,
-            pca=0,
-            mode=0,
-            maxNumVerticesPerCH=64,
-            minVolumePerCH=0.0001
-        )
+    
+    # 1. Attempt Analytic Fit
+    fit = fit_analytic_primitive(mesh, tolerance=tolerance)
+    
+    if fit:
+        logger.info(f"Depth {depth}: Fitted {fit['type']}")
+        return [TransmutationResult(fit['type'], fit, mesh)]
         
-        if isinstance(convex_parts, trimesh.Trimesh):
-            # Sometimes returns a single mesh (scene) or a single Trimesh if decomposition failed/wasn't needed
-            convex_parts = [convex_parts]
-        elif isinstance(convex_parts, trimesh.Scene):
-             convex_parts = list(convex_parts.geometry.values())
-             
-        if len(convex_parts) > 0:
-            logger.info(f"Successfully decomposed mesh into {len(convex_parts)} parts using native decomposition.")
-            return convex_parts
+    # 2. Check Termination
+    if depth >= max_depth or len(mesh.faces) < 12:
+        # Fallback to Convex Hull
+        # Note: We use the convex hull of the mesh part
+        hull = mesh.convex_hull
+        logger.info(f"Depth {depth}: Fallback to Convex Polyhedron ({len(hull.faces)} faces)")
+        return [TransmutationResult('convex_polyhedron', {}, hull)]
+        
+    # 3. Spatial Split
+    try:
+        # Split along major axis
+        bbox = mesh.bounding_box.bounds
+        dims = bbox[1] - bbox[0]
+        axis = np.argmax(dims)
+        
+        normal = np.zeros(3)
+        normal[axis] = 1.0
+        origin = mesh.centroid
+        
+        pos = trimesh.intersections.slice_mesh_plane(mesh, plane_normal=normal, plane_origin=origin, cap=True)
+        neg = trimesh.intersections.slice_mesh_plane(mesh, plane_normal=-normal, plane_origin=origin, cap=True)
+        
+        if pos is None or neg is None or len(pos.faces) == 0 or len(neg.faces) == 0:
+            # Split failed, fallback
+            hull = mesh.convex_hull
+            return [TransmutationResult('convex_polyhedron', {}, hull)]
             
+        # Recurse
+        results = []
+        results.extend(greedy_decompose(pos, depth+1, max_depth, tolerance))
+        results.extend(greedy_decompose(neg, depth+1, max_depth, tolerance))
+        
+        return results
+        
     except Exception as e:
-        logger.warning(f"V-HACD decomposition failed or not available: {e}. Falling back to approximate decomposition.")
+        logger.warning(f"Split failed at depth {depth}: {e}")
+        hull = mesh.convex_hull
+        return [TransmutationResult('convex_polyhedron', {}, hull)]
 
-    # Fallback: Simple convex hull (if shape is already convex-ish) or more manual splitting
-    # For now, if V-HACD fails, we warn and return the convex hull of the object 
-    # (which is strictly incorrect for non-convex objects but safe for the pipeline structure)
-    # A better fallback would be to implement a simple HACD in python, but that's complex.
-    # Alternatively, trimesh might have other splitters.
-    
-    logger.warning("Using single convex hull fallback. This is only valid if the object is already convex.")
-    return [mesh.convex_hull]
-
-def compute_adjacency_graph(meshes: List[trimesh.Trimesh], tolerance: float = 1e-5):
+def compute_adjacency_graph(results: List[TransmutationResult], tolerance: float = 1e-5):
     """
-    Compute adjacency between a list of meshes.
-    Two meshes are adjacent if they share faces (within tolerance).
-    
-    Returns:
-        NetworkX graph where nodes are indices into 'meshes' and edges represent shared boundaries.
-        Edge attributes could contain the shared face indices.
+    Compute adjacency between the MESH PARTS of the transmutation results.
     """
     import networkx as nx
     from scipy.spatial import cKDTree
+    
+    meshes = [r.mesh_part for r in results]
     
     graph = nx.Graph()
     for i in range(len(meshes)):
@@ -99,62 +107,119 @@ def compute_adjacency_graph(meshes: List[trimesh.Trimesh], tolerance: float = 1e
     if len(meshes) < 2:
         return graph
 
-    # This is O(N^2) on number of meshes, but usually N is small (<100)
-    # Optimizing the check for shared faces is tricky without exact vertex matching.
-    # We'll use a heuristic: bounding box overlap + face centroid proximity.
-    
-    # Precompute KD-Trees for face centroids of each mesh
     trees = []
     face_centroids = []
     
     for mesh in meshes:
-        centroids = mesh.triangles_center
+        if mesh is None: 
+            # Should not happen given our logic, but safety check
+            centroids = np.array([[0,0,0]])
+        else:
+            centroids = mesh.triangles_center
         face_centroids.append(centroids)
         trees.append(cKDTree(centroids))
         
     for i in range(len(meshes)):
         for j in range(i + 1, len(meshes)):
-            # Quick AABB check
-            if not meshes[i].bounding_box.intersects(meshes[j].bounding_box):
-                continue
-                
-            # Check for shared faces
-            # A shared face between convex parts usually has opposite normals and same vertices.
-            # We check if any face centroid of i is close to any face centroid of j
+            m1, m2 = meshes[i], meshes[j]
+            if m1 is None or m2 is None: continue
             
-            # Query tree i with points from j
+            if not m1.bounding_box.intersects(m2.bounding_box):
+                continue
+            
             dists, indices = trees[i].query(face_centroids[j], distance_upper_bound=tolerance)
             
-            # If we have matches, verify them
             has_adjacency = False
-            shared_faces = [] # Store pairs of (face_idx_i, face_idx_j)
-            
             valid_mask = dists < tolerance
             if np.any(valid_mask):
-                # We have candidate shared faces
-                # Check normal compatibility (should be opposite for a watertight cut)
-                # Normals of i at indices
-                # Normals of j at range(len(j)) where valid
-                
                 matched_indices_i = indices[valid_mask]
                 matched_indices_j = np.where(valid_mask)[0]
                 
-                normals_i = meshes[i].face_normals[matched_indices_i]
-                normals_j = meshes[j].face_normals[matched_indices_j]
+                normals_i = m1.face_normals[matched_indices_i]
+                normals_j = m2.face_normals[matched_indices_j]
                 
-                # Dot product should be close to -1
                 dots = np.einsum('ij,ij->i', normals_i, normals_j)
-                
-                # Check alignment
                 aligned = dots < -0.99
                 
                 if np.any(aligned):
                     has_adjacency = True
-                    # In a real implementation we'd store exactly WHICH faces are shared
-                    # for the "virtual boundary" logic.
                     
             if has_adjacency:
                 graph.add_edge(i, j)
                 
     return graph
 
+def fit_analytic_primitive(mesh: trimesh.Trimesh, tolerance: float = 0.02) -> Optional[Dict[str, Any]]:
+    """
+    Attempt to fit an exact analytic primitive to the mesh.
+    
+    Checks for:
+    1. Sphere
+    2. AABB (Box)
+    3. Cylinder
+    
+    Args:
+        mesh: Input mesh
+        tolerance: Relative tolerance for fitting
+        
+    Returns:
+        Dictionary with 'type' and parameters if fit succeeds, else None.
+    """
+    # 1. Fit Sphere
+    try:
+        center = mesh.bounding_sphere.primitive.center
+        radius = mesh.bounding_sphere.primitive.radius
+        verts = mesh.vertices
+        dists = np.linalg.norm(verts - center, axis=1)
+        max_dev = np.max(np.abs(dists - radius))
+        if max_dev < tolerance * radius:
+            return {'type': 'sphere', 'center': center, 'radius': radius}
+    except Exception:
+        pass
+        
+    # 2. Fit Axis-Aligned Box (AABB)
+    try:
+        bbox = mesh.bounding_box
+        mesh_vol = mesh.volume
+        bbox_vol = bbox.volume
+        
+        # Volume check usually sufficient for convex hulls
+        if abs(mesh_vol - bbox_vol) / bbox_vol < tolerance:
+             return {'type': 'box', 'min_point': bbox.bounds[0], 'max_point': bbox.bounds[1]}
+    except Exception:
+        pass
+        
+    # 3. Fit Cylinder (Axis-Aligned)
+    try:
+        verts = mesh.vertices
+        for axis_idx in range(3):
+            ortho_indices = [i for i in range(3) if i != axis_idx]
+            ortho_coords = verts[:, ortho_indices]
+            center_2d = np.mean(ortho_coords, axis=0)
+            radii = np.linalg.norm(ortho_coords - center_2d, axis=1)
+            avg_radius = np.mean(radii)
+            max_r_dev = np.max(np.abs(radii - avg_radius))
+            
+            if max_r_dev < tolerance * avg_radius:
+                axis_coords = verts[:, axis_idx]
+                min_h, max_h = np.min(axis_coords), np.max(axis_coords)
+                height = max_h - min_h
+                
+                center_3d = np.zeros(3)
+                center_3d[ortho_indices] = center_2d
+                center_3d[axis_idx] = (min_h + max_h) / 2.0
+                
+                axis_vec = np.zeros(3)
+                axis_vec[axis_idx] = 1.0
+                
+                return {
+                    'type': 'cylinder',
+                    'center': center_3d,
+                    'axis': axis_vec,
+                    'radius': avg_radius,
+                    'height': height
+                }
+    except Exception:
+        pass
+        
+    return None

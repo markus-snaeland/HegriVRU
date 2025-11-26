@@ -35,11 +35,9 @@ def visualize_csg():
     
     print("CSG Primitive Initialized: Sphere(0,0,0) - Sphere(0,1,0)")
     
-    # 2. Generate Rays (Slice at Z=0)
-    # Grid of rays firing from -Y to +Y (looking up) and +Y to -Y (looking down)
-    # Actually, let's fire rays from a circle around the object to see the surface.
-    # Or just a dense grid of parallel rays from -Z to +Z to get a depth map?
-    # Let's do a 2D slice visualization: Rays starting at (x, y, -2) firing (0, 0, 1).
+    # 2. Generate Wave Packets (Slice at Z=0)
+    # Grid of wave packets from -Z to +Z to get a depth map for training visualization.
+    # Wave packets starting at (x, y, -2) propagating in direction (0, 0, 1).
     
     res = 100
     x = torch.linspace(-1.5, 1.5, res)

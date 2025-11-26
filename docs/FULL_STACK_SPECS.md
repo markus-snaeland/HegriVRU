@@ -1,7 +1,7 @@
 # Detailed Stack Specifications and Case Studies
 
-**Version**: 2.0
-**Date**: November 25, 2025
+**Version**: 2.2 (Wave Optics & ASM)
+**Date**: November 26, 2025
 **Status**: Living Document
 
 This document provides comprehensive specifications for each layer of the HEGRI Pure Physics Oracle and detailed case studies demonstrating the end-to-end workflow.
@@ -96,6 +96,43 @@ This document provides comprehensive specifications for each layer of the HEGRI 
 
 ---
 
+### **4. The Wave Optics Layer (Diffraction & Holography)**
+
+**Purpose**: To generate ground-truth training data for wave effects and handle exact planar propagation where ray optics fail.
+
+#### **4.1 Component: `AngularSpectrumSolver`**
+*   **Role**: Rigorous scalar wave propagator for planar fields.
+*   **Location**: `src/physics/wave_optics.py`
+*   **Method**: Solves the Rayleigh-Sommerfeld diffraction integral in the frequency domain.
+*   **Usage**:
+    *   **Ground Truth Generation**: Used to simulate exact interference patterns (e.g., Single Slit, Double Slit, Airy Disk) to train Neural Holograms or validate stochastic models.
+    *   **Hybrid Rendering**: Can be invoked by `DiffractionEdgePrimitive` for high-precision near-field calculation.
+*   **Process**:
+    1.  **FFT**: Decompose field $U(x,y)$ into plane waves.
+    2.  **Transfer Function**: Multiply by propagator $H(f_x, f_y) = \exp(i \cdot k \cdot z \cdot \sqrt{1 - (\lambda f)^2})$.
+    3.  **IFFT**: Reconstruct field at target plane $U(x,y,z)$.
+
+---
+
+### **5. The Holographic Layer (Distillation & Inference)**
+
+**New in v2.3**: Workflow for distilling Oracles into Neural Representations.
+See `docs/HOLOGRAPHIC_WORKFLOW.md` for full details.
+
+#### **5.1 Component: `NeuralHologram3D`**
+*   **Role**: A student network (SIREN) that learns the routing function of complex objects.
+*   **Location**: `src/manifold_engine/distillery/neural_hologram.py`
+*   **Input/Output**: $(x, \omega, \lambda) \to (\omega', \delta\Omega)$.
+
+#### **5.2 Component: `NeuralHologramPrimitive`**
+*   **Role**: Runtime wrapper for the trained network.
+*   **Behavior**:
+    *   Acts as an AABB in the BVH.
+    *   On intersection, queries the network for exit conditions.
+    *   "Teleports" rays across the volume in $O(1)$.
+
+---
+
 ## **Part II: Detailed Case Studies**
 
 ### **Case Study A: The "Split Cube" (Virtual Boundaries)**
@@ -146,24 +183,28 @@ This document provides comprehensive specifications for each layer of the HEGRI 
 
 ---
 
-### **Case Study C: Single Slit Diffraction (Heisenberg Uncertainty)**
+### **Case Study C: Single Slit Diffraction (Hybrid ASM Validation)**
 
-**Objective**: Verify wave spreading at an aperture.
+**Objective**: Verify wave spreading at an aperture using both stochastic and exact methods.
 
 1.  **Setup**:
-    *   Two `DiffractionEdgePrimitive`s form a slit of width $d$.
-    *   Coherent beam hits the slit.
+    *   Slit of width $d = 10 \mu m$.
+    *   Coherent green light ($\lambda = 500 nm$).
 
-2.  **Oracle Execution**:
-    *   Ray passes near the edge (within interaction radius $\epsilon$).
-    *   `DiffractionEdgePrimitive` triggers.
-    *   It calculates the diffraction angle $\theta \approx \lambda / \text{dist}$.
-    *   It applies a stochastic perturbation to the ray direction.
+2.  **ASM Execution (Ground Truth)**:
+    *   `AngularSpectrumSolver` takes a binary mask of the slit.
+    *   Propagates field by $100 \mu m$.
+    *   Resulting intensity profile shows distinct $sinc^2$ lobes.
 
-3.  **Measurement**:
-    *   The `RetinalSensor` accumulates coherent phasors.
-    *   Rays from the top edge and bottom edge arrive at the screen with different phase shifts due to path length differences.
-    *   **Interference**: Constructive/Destructive interference forms the $sinc^2$ intensity pattern.
+3.  **Stochastic Execution (Runtime)**:
+    *   `DiffractionEdgePrimitive` triggers on rays passing near edges.
+    *   Applies random angular perturbation $\theta \approx \lambda/d$.
+    *   Accumulated rays approximate the central lobe of the ASM result.
+
+4.  **Conclusion**:
+    *   ASM provides the exact reference.
+    *   Stochastic model captures the energy spread but misses the subtle destructive interference nulls.
+    *   **Future**: Train a `NeuralHologram` on ASM data to predict the exact probability distribution for the stochastic rays.
 
 ---
 

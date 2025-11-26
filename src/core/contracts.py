@@ -220,6 +220,19 @@ class ISymplecticOracle(ABC):
         Return average query time in seconds.
         """
         pass
+    
+    def query_routing(self, query: WavePacket3D) -> RoutingTensor3D:
+        """
+        Alias for query_flow (backward compatibility).
+        
+        Some code uses query_routing instead of query_flow.
+        This provides a consistent interface.
+        """
+        return self.query_flow(query)
+
+
+# Backward compatibility alias
+IPhysicsOracle = ISymplecticOracle
 
 
 # ==============================================================================

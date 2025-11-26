@@ -29,11 +29,12 @@ For each sensor pixel (u,v):
     4. FILTER: Keep only if δΩ > ε (importance threshold)
     5. Adaptive refinement where δθ exceeds ε
 
-KEY DISTINCTION vs Ray Tracing:
+KEY DISTINCTION from traditional sampling:
     - NOT uniform spatial sampling
-    - Density ∝ δΩ × δP (angular × spatial complexity)
+    - Density proportional to delta_omega x delta_P (angular x spatial complexity)
     - Ensures UNIFORM ANGULAR PRECISION across image
     - Sample budget allocated by visible optical complexity
+    - Used for TRAINING DATA GENERATION, not rendering
 
 IMPLEMENTATION REQUIREMENTS:
 ============================
@@ -129,7 +130,7 @@ def discover_manifold_backward_3d(
         sensor_directions: [N_sensors, 3] sensor view directions
         wavelength: Monochromatic wavelength for POC
         epsilon: Importance threshold (delta_omega cutoff)
-        max_distance: Maximum ray trace distance
+        max_distance: Maximum wave propagation distance
         num_samples: IGNORED (kept for API compatibility)
         cone_angle: Half-angle of sensor cone (radians)
         num_rays_per_cone: Number of rays to sample within each cone

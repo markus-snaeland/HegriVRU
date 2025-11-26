@@ -1,10 +1,16 @@
 """
-Oracle Scheduler (The Renderer Loop)
-====================================
+Oracle Scheduler (Training-Time Ground Truth Generator)
+=======================================================
 
-The timeless engine that enforces the laws of physics.
-Schedules the propagation of WavePackets through the Manifold.
-Handles Phase Evolution, Optical Path Length, and Energy Conservation.
+The physics engine that generates ground truth data for training Neural Holograms.
+NOT used at render time - rendering is done by trained NeuralHologramPrimitive.
+
+This is a quantum-level wave simulation, not ray tracing:
+- WavePacket3D represents wave functions with phase coherence
+- Handles interference, diffraction, and wave propagation
+- Enforces Conservation of Energy and Phase Coherence
+
+The Oracle is the "Teacher" in the Holographic Distillation workflow.
 """
 
 import torch

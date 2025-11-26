@@ -1,11 +1,11 @@
 # Rendering Methodology
 
-**Version**: 2.1 (The Wave Optics Update)
-**Date**: November 25, 2025
+**Version**: 2.2 (The Wave Optics Update)
+**Date**: November 26, 2025
 **Paradigm**: Analytic Wave Optics / Exact Physics
 
 This document outlines the concrete pipeline for rendering an image using the HEGRI Pure Physics Oracle.
-It follows the "Ingest -> Transmute -> Schedule -> Sense" flow established in Version 2.0, upgraded to support **Pure Analytic Integration**.
+It follows the "Ingest -> Transmute -> Schedule -> Sense" flow established in Version 2.0, upgraded to support **Pure Analytic Integration** and **Exact Wave Optics**.
 
 ---
 
@@ -45,7 +45,7 @@ For each active wave packet, the Oracle performs the following cycle until termi
     *   Computes exact entry/exit points.
     *   Computes surface normal and `delta_omega` (geometric divergence).
     *   Computes `hit_mask` (did we actually hit?).
-    *   **Diffraction**: If hitting a `DiffractionEdgePrimitive`, the packet spreads/splits according to Heisenberg Uncertainty.
+    *   **Diffraction**: `DiffractionEdgePrimitive` logic applies.
 3.  **Update State**:
     *   Move packet to intersection point.
     *   **Phase Evolution**: $d\phi = k \cdot n \cdot d$. Rigorous accumulation of Optical Path Length.
@@ -58,16 +58,35 @@ For each active wave packet, the Oracle performs the following cycle until termi
 
 ---
 
-## **Stage 3: The Physical Layer (Measurement)**
+## **Stage 3: The Wave Optics Layer (Diffraction & Holography)**
+
+**New in v2.2**: A rigorous ground-truth layer for handling wave phenomena that ray approximations miss.
+
+### **3.1 The Angular Spectrum Method (ASM)**
+For planar interactions (apertures, gratings, holograms), we switch from ray packets to full field propagation.
+*   **Solver**: `AngularSpectrumSolver` (`src/physics/wave_optics.py`).
+*   **Input**: Complex field $U(x,y)$ at $z=0$.
+*   **Process**: FFT -> Transfer Function -> IFFT.
+*   **Output**: Complex field $U(x,y)$ at $z=d$.
+
+### **3.2 Usage Strategy**
+We use ASM to "teach" the ray engine:
+1.  **Training Data**: ASM generates exact diffraction patterns (e.g., from a slit).
+2.  **Distillation**: We train a `NeuralHologram` or calibrate the stochastic `DiffractionEdgePrimitive` to match this distribution.
+3.  **Runtime**: The `OracleScheduler` uses the calibrated ray model for speed, maintaining statistical fidelity to the wave equation.
+
+---
+
+## **Stage 4: The Physical Layer (Measurement)**
 
 We do not "render pixels". We "measure flux".
 
-### **3.1 Retinal Sensor**
+### **4.1 Retinal Sensor**
 The `RetinalSensor` replaces the discrete `PlanarDetector`.
 *   It is a collection of `Photoreceptor` primitives (pixels/cones).
 *   It has spectral sensitivity curves (CIE X, Y, Z).
 
-### **3.2 Analytic Integration**
+### **4.2 Analytic Integration**
 When the Oracle hands a terminated packet to the Sensor:
 1.  **Projection**: The Gaussian Beam is projected onto the sensor plane.
 2.  **Integration**: The energy absorbed by a pixel is the **Analytic Integral** of the Gaussian PDF over the pixel's rectangular aperture (computed via Error Function `erf`).
@@ -85,8 +104,8 @@ When the Oracle hands a terminated packet to the Sensor:
    (Alchemy) -> [Manifold]
        |
        v
-    [Oracle] <-> [WavePackets (Phase/Amp/Omega)]
+    [Oracle] <-> [WavePackets] <--(Calibration)-- [AngularSpectrumSolver]
        |
        v
- [RetinalSensor] -> [Analytic Integration] -> [Image]
+    [RetinalSensor] -> [Analytic Integration] -> [Image]
 ```

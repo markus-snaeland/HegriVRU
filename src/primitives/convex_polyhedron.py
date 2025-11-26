@@ -12,7 +12,7 @@ Physics:
 
 import torch
 import numpy as np
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Union
 import sys
 from pathlib import Path
 
@@ -31,7 +31,7 @@ class ConvexPolyhedronPrimitive(IPrimitiveAnchor):
     A convex primitive defined by a set of plane equations.
     """
     
-    def __init__(self, vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, material_id: int = 0):
+    def __init__(self, vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, material_id: int = 0, device: Union[str, torch.device] = None):
         """
         Args:
             vertices: [V, 3] float array of vertex positions
@@ -39,9 +39,9 @@ class ConvexPolyhedronPrimitive(IPrimitiveAnchor):
             normals: [F, 3] float array of face normals (unit length)
             material_id: ID for the material associated with this primitive
         """
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(device) if device else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
-        # Convert to torch tensors
+        # Convert to torch tensors, explicitly forcing float32
         self.vertices = torch.tensor(vertices, dtype=torch.float32, device=self.device)
         self.face_indices = torch.tensor(faces, dtype=torch.long, device=self.device)
         self.normals = torch.tensor(normals, dtype=torch.float32, device=self.device)
@@ -79,10 +79,17 @@ class ConvexPolyhedronPrimitive(IPrimitiveAnchor):
         origins = local_rays.origins
         directions = local_rays.directions
         
+        # Ensure inputs are float32
+        if origins.dtype != torch.float32:
+            origins = origins.float()
+        if directions.dtype != torch.float32:
+            directions = directions.float()
+        
         # O: [B, 3], D: [B, 3]
         # N: [F, 3], d: [F]
         
         # Compute numerators and denominators for all rays against all planes
+        # Matmul will fail if types differ, so explicit casting above is key.
         n_dot_o = torch.matmul(origins, self.normals.t()) # [B, F]
         n_dot_d = torch.matmul(directions, self.normals.t()) # [B, F]
         
@@ -140,10 +147,6 @@ class ConvexPolyhedronPrimitive(IPrimitiveAnchor):
         safe_idx = torch.where(hit_mask, final_plane_idx, torch.zeros_like(final_plane_idx))
         hit_normals = self.normals[safe_idx] # [B, 3]
         
-        # Note: If inside and hitting exit, normal points OUT. 
-        # For standard routing, we typically want normal pointing towards incoming ray (standard graphics convention) 
-        # or consistently outward. Here it is OUTWARD.
-        
         return RoutingTensor3D(
             next_direction=directions, # Placeholder - no refraction logic here yet, usually handled by caller or full analytic prim
             surface_normal=hit_normals,
@@ -176,6 +179,10 @@ class ConvexPolyhedronPrimitive(IPrimitiveAnchor):
         d(x) = max_i (N_i . x + d_i)
         """
         # N.x + d
+        # Ensure input is float32
+        if x.dtype != torch.float32:
+            x = x.float()
+            
         dists = torch.matmul(x, self.normals.t()) + self.plane_d.unsqueeze(0) # [B, F]
         sdf_val, _ = torch.max(dists, dim=1)
         return sdf_val

@@ -22,7 +22,7 @@ from src.primitives.analytic_3d import AnalyticSphere3D
 from src.oracles.analytic import AnalyticSnellOracle3D
 from src.manifold_engine.core.data_structures import WavePacket3D
 
-def generate_pinhole_rays(
+def generate_pinhole_wave_packets(
     width: int, 
     height: int, 
     fov_deg: float, 
@@ -32,7 +32,7 @@ def generate_pinhole_rays(
     device: torch.device
 ):
     """
-    Generate camera rays for a pinhole sensor.
+    Generate wave packet directions for a pinhole sensor (training data generation).
     """
     aspect_ratio = width / height
     fov_rad = np.deg2rad(fov_deg)
@@ -88,7 +88,7 @@ def render_sensor():
     up = torch.tensor([0.0, 1.0, 0.0], dtype=torch.float32, device=device)
     
     print(f"Generating {width}x{height} rays...")
-    ray_origins, ray_dirs = generate_pinhole_rays(width, height, 45.0, origin, look_at, up, device)
+    ray_origins, ray_dirs = generate_pinhole_wave_packets(width, height, 45.0, origin, look_at, up, device)
     
     query = WavePacket3D(
         origins=ray_origins,

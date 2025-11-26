@@ -46,8 +46,8 @@ def test_symplectic_scene():
     print(f"Scene initialized with {len(scene.primitives)} primitives.")
     print(f"Topology Grid: {scene.topology.flow_density.shape}")
     
-    # 2. Test Query Flow (Ray Tracing)
-    print("\n[Test 1] Query Flow (Ray Tracing)")
+    # 2. Test Query Flow (Wave Propagation)
+    print("\n[Test 1] Query Flow (Wave Propagation)")
     origins = torch.tensor([[0.0, 0.0, 0.0]], dtype=torch.float32, device=device)
     directions = torch.tensor([[0.0, 0.0, 1.0]], dtype=torch.float32, device=device) # Towards sphere
     

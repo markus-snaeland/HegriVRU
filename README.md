@@ -79,12 +79,12 @@ Sampling is **deterministically allocated** where physics predicts high frequenc
 1. **Contribution Manifold Discovery** - Reverse cone trace from observer to find exact visible 6D spacetime+direction manifold
 2. **Structured Importance Sampling** - Allocate training samples $\propto \delta_\theta$ (angular divergence) using physics
 3. **Neural Hologram Training** - SIREN + HashGrid learns routing function with conservative anchors ($\delta_\theta_{neural} \geq \delta_\theta_{exact}$)
-4. **Holographic Baking** - Collapse neural network → 6D tensor for static/rigid objects (zero-neural runtime)
-5. **Plenoptic Query** - Direct tensor lookup per pixel (no ray tracing loop)
+4. **Holographic Baking** - Collapse neural network into 6D tensor for static/rigid objects (zero-neural runtime)
+5. **Plenoptic Query** - Direct tensor lookup per pixel (zero physics at runtime)
 
 **Result:**
 - **Captures full volumetric physics** - Caustics, refraction, subsurface scattering, all view angles
-- **Zero-ray rendering** - One GPU memory fetch per pixel for baked scenes
+- **Zero-physics rendering** - One GPU memory fetch per pixel for baked scenes
 - **Mathematically proven** accuracy via Theorem 4.1 (Representation Bound)
 
 ---
@@ -110,7 +110,7 @@ Sampling is **deterministically allocated** where physics predicts high frequenc
 **Result:**
 - **Implicit materiality** - Interiors are as real as exteriors
 - **CSG without mesh stitching** - Boolean operations on density fields
-- **Dynamic motion at zero cost** - Transform query rays, not geometry
+- **Dynamic motion at zero cost** - Transform query wave packets, not geometry
 
 ---
 
@@ -152,8 +152,8 @@ Where $\delta_\theta(x)$ is the **angular divergence** (local Lipschitz constant
 **Rigid Motion:**
 $$x_{local} = T(t)^{-1} \cdot x_{world}$$
 - Object moves, hologram weights stay frozen
-- Query rays transformed to object's local space via 4×4 matrix
-- Cost: **One matrix multiply** per ray (trivial)
+- Query wave packets transformed to object's local space via 4x4 matrix
+- Cost: **One matrix multiply** per query (trivial)
 
 **Organic Deformation:**
 $$M(x) = \text{NeuralField}(x, z(t))$$
@@ -179,7 +179,7 @@ $$M(x) = \text{NeuralField}(x, z(t))$$
 | **Memory** | $O(\text{geometry})$ | $O(\text{voxels}^3)$ or $O(\text{gaussians})$ | $O(\epsilon^{-2})$ (sparse manifolds) |
 | **Dynamic Objects** | BVH refit $O(N \log N)$ | Retrain network | Latent interpolation $O(1)$ |
 | **View Dependency** | Full global illumination | Limited (baked view directions) | Full plenoptic function |
-| **Volumetric Effects** | Ray marching (slow) | Limited (density only) | Native (routing manifolds) |
+| **Volumetric Effects** | Slow simulation | Limited (density only) | Native (routing manifolds) |
 | **Sharp Edges** | Aliasing or super-sampling | Blurry or noisy | Deterministic $\delta_\theta$ spike |
 | **Caustics** | High variance | Missing/blurry | Perfect (high $\delta_\theta$ sampling) |
 | **Interior Materials** | Requires modeling | N/A | Implicit (material field) |
@@ -193,7 +193,7 @@ $$M(x) = \text{NeuralField}(x, z(t))$$
 
 **Old Paradigm:**
 1. Build 3D scene geometry
-2. Trace billions of rays
+2. Simulate billions of light paths
 3. Hope they converge to correct image
 4. Apply denoising to hide noise
 
@@ -296,7 +296,7 @@ The following violate the physics-first architecture and must be rewritten:
 - ❌ **OracleQuery/Response** - Standard oracle I/O dataclasses
 
 **Wrong Algorithms:**
-- ❌ **Manifold Discovery** - Currently forward ray march, needs backward cone-trace from sensor
+- ❌ **Manifold Discovery** - Currently forward march, needs backward cone-trace from sensor
 - ❌ **Training Dataset** - Currently uses manifold samples, needs oracle ground truth queries
 - ❌ **Oracle Retirement** - No validation protocol before oracle deletion
 
@@ -374,7 +374,7 @@ The following violate the physics-first architecture and must be rewritten:
 
 **Immediate Tasks** (2-4 hours):
 1. Debug Jacobian formula (verify Theorem 1.1 against theory)
-2. Filter grazing-angle rays for numerical stability
+2. Filter grazing-angle wave packets for numerical stability
 3. Increase network capacity (32 → 128 hidden units)
 4. Create held-out test set for PSNR validation
 
@@ -447,7 +447,7 @@ python HegriVRU/hegriVRU.py
 
 Interactive controls:
 - Mouse: Move camera
-- Modes: SDF view, angular divergence heatmap, ray flow, materials
+- Modes: SDF view, angular divergence heatmap, wave flow, materials
 
 ### **Run 3D Volumetric POC**
 ```bash
@@ -477,8 +477,8 @@ from HegriVRU.discovery.backward_cone_2d import (
 )
 ```
 Core flow:
-1. Compute pixel centers + ε from sensor specs.
-2. Sample deterministic angular directions around each pixel primary ray.
+1. Compute pixel centers + epsilon from sensor specs.
+2. Sample deterministic angular directions around each pixel primary direction.
 3. Intersect lens analytically; query oracle for refracted directions & divergence metrics.
 4. Weight samples via ρ = |n−1|·sin²(α)/r² and normalize.
 5. Adapt manifold into training batch (positions, directions, weights, divergence).
@@ -519,8 +519,8 @@ HegriVRU/
 
 ## **Why "HegriVRU"?**
 
-- **Hegri** - From Old Norse "hégri" (heron), symbolizing the system's ability to see through water (volumetric media) with clarity
-- **VRU** - Volumetric Routing Unit, the core hardware abstraction that replaces ray tracing with deterministic physics lookup
+- **Hegri** - From Old Norse "hegri" (heron), symbolizing the system's ability to see through water (volumetric media) with clarity
+- **VRU** - Volumetric Routing Unit, the core hardware abstraction that replaces simulation with deterministic neural hologram lookup
 
 ---
 

@@ -2,7 +2,8 @@
 Integration Test for 3MF/Mesh Pipeline
 ======================================
 
-Tests the full flow from Mesh -> Convex Decomposition -> Compound Primitive -> Ray Tracing.
+Tests the full flow from Mesh -> Convex Decomposition -> Compound Primitive -> Wave Routing.
+Used for training data generation (Oracle), NOT rendering.
 """
 
 import torch
@@ -47,7 +48,7 @@ def test_convex_decomposition_logic():
     
 def test_material_compound_routing():
     """
-    Trace a ray through the split cube.
+    Propagate a wave packet through the split cube.
     It should enter Cube 1, cross the boundary to Cube 2, and exit Cube 2.
     Total geometric depth should be 2.0.
     """
