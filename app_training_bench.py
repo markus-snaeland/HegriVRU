@@ -61,14 +61,14 @@ def load_mesh_handler(file, material_name):
     
     return msg, fig
 
-def start_training_handler(num_rays, epochs, lr, layers, hidden):
-    print(f"DEBUG: Training Handler Called with rays={num_rays}, epochs={epochs}")
+def start_training_handler(num_rays, epochs, lr, layers, hidden, oracle_mode):
+    print(f"DEBUG: Training Handler Called with rays={num_rays}, epochs={epochs}, mode={oracle_mode}")
     trainer.lr = lr
     trainer.initialize_model(hidden_dim=int(hidden), layers=int(layers))
     
     # Step 1: Generate Data
     print("DEBUG: Generating Dataset...")
-    msg1 = trainer.generate_dataset(int(num_rays))
+    msg1 = trainer.generate_dataset(int(num_rays), mode=oracle_mode)
     print(f"DEBUG: Dataset Generation Result: {msg1}")
     
     if "Error" in msg1 or "Warning" in msg1:
@@ -322,6 +322,7 @@ with gr.Blocks(title="HEGRI Holographic Factory", theme=gr.themes.Monochrome()) 
         with gr.Row():
             with gr.Column():
                 gr.Markdown("### Configuration")
+                oracle_mode = gr.Dropdown(choices=["Ray Oracle", "Wave Oracle (WDF)"], value="Ray Oracle", label="Oracle Mode")
                 num_rays = gr.Number(value=100000, label="Training Rays")
                 epochs = gr.Number(value=100, label="Epochs")
                 lr = gr.Number(value=1e-4, label="Learning Rate")
@@ -337,7 +338,7 @@ with gr.Blocks(title="HEGRI Holographic Factory", theme=gr.themes.Monochrome()) 
                 status_train = gr.Textbox(label="Log")
                 
         train_btn.click(start_training_handler, 
-                       inputs=[num_rays, epochs, lr, layers, hidden], 
+                       inputs=[num_rays, epochs, lr, layers, hidden, oracle_mode], 
                        outputs=[status_train, loss_plot, status_train])
 
     with gr.Tab("4. Verification Lab"):

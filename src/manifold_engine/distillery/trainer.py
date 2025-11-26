@@ -24,6 +24,7 @@ from src.manifold_engine.distillery.neural_hologram import NeuralHologram3D
 from src.alchemy.materials import MaterialProfile, MaterialLibrary
 from src.alchemy.ingestion import ThreeMFImporter # Actual importer
 from src.core.contracts import IPrimitiveAnchor # Base class for primitives
+from src.training.wdf_data_generator import WDFDataGenerator, WDFTrainingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,9 @@ class HologramTrainer:
         """
         Generate (Input, Label) pairs using the Teacher.
         """
+        if mode == "Wave Oracle (WDF)":
+            return self.generate_dataset_wdf(num_rays)
+
         if self.teacher_object is None:
             return "Error: No object loaded. Cannot generate data."
             
@@ -235,6 +239,113 @@ class HologramTrainer:
             import traceback
             logger.error(traceback.format_exc())
             return f"Simulation Error: {e}"
+
+    def generate_dataset_wdf(self, num_rays: int):
+        """Generate training data via ASM propagation and WDF sampling."""
+        if self.teacher_object is None:
+            return "Error: No object loaded."
+            
+        logger.info(f"Generating {num_rays} rays using Wave Oracle (WDF)...")
+        
+        # 1. Rasterize to Field (Thin Element Approx)
+        res = 256 # Resolution for wave sim
+        
+        # Compute bounds for grid
+        min_c = self.aabb.min_corner
+        max_c = self.aabb.max_corner
+        center = (min_c + max_c) / 2
+        # Use slightly larger FOV
+        size = (max_c - min_c) * 1.5
+        
+        # Avoid zero size
+        if size[0] <= 0: size[0] = 0.1
+        if size[1] <= 0: size[1] = 0.1
+        
+        dx = size[0] / res
+        dy = size[1] / res
+        pixel_pitch = (dx + dy) / 2
+        
+        x = torch.linspace(center[0] - size[0]/2, center[0] + size[0]/2, res, device=self.device)
+        y = torch.linspace(center[1] - size[1]/2, center[1] + size[1]/2, res, device=self.device)
+        grid_x, grid_y = torch.meshgrid(x, y, indexing='xy')
+        
+        # Rays origin: z_start
+        z_start = min_c[2] - 0.01
+        origins = torch.stack([grid_x.flatten(), grid_y.flatten(), torch.full_like(grid_x.flatten(), z_start)], dim=1)
+        directions = torch.tensor([[0.0, 0.0, 1.0]], device=self.device).expand(origins.shape[0], -1)
+        
+        # Query Geometric Oracle
+        N = len(origins)
+        packet = WavePacket3D(
+            origins=origins, directions=directions,
+            spread_omega=torch.zeros(N, 1, device=self.device),
+            wavelengths=torch.full((N, 1), 0.55, device=self.device), # 550nm
+            optical_depth=torch.zeros(N, 1, device=self.device),
+            phase=torch.zeros(N, 1, device=self.device),
+            amplitude=torch.ones(N, 1, device=self.device),
+            coherence_mask=torch.ones(N, 1, device=self.device),
+            lumen_accum=torch.zeros(N, 1, device=self.device),
+            lumen_threshold=0.01, device=self.device
+        )
+        
+        lod_budget = torch.ones(N, device=self.device)
+        routing = self.teacher_object.query_manifold(packet, lod_budget)
+        
+        # Convert to Complex Field (Thin Element)
+        depth = routing.geometric_depth.squeeze()
+        hit = routing.hit_mask.squeeze()
+        
+        wavelength = 0.55e-6
+        k = 2 * np.pi / wavelength
+        n_obj = 1.5
+        dn = n_obj - 1.0
+        
+        phase_shift = k * dn * depth
+        phase_field = torch.where(hit, phase_shift, torch.zeros_like(phase_shift))
+        
+        # Reshape to grid
+        phase_grid = phase_field.view(res, res)
+        # Simple amplitude: 1.0 everywhere (phase object)
+        amplitude_grid = torch.ones(res, res, device=self.device) 
+        
+        # 2. WDF Generation
+        config = WDFTrainingConfig(
+            grid_size=(res, res),
+            pixel_pitch=pixel_pitch.item(),
+            wavelength=wavelength,
+            propagation_distances=[0.1], # Sample at 10cm
+            num_samples_per_distance=num_rays,
+            device=self.device
+        )
+        generator = WDFDataGenerator(config)
+        
+        # Generate data
+        data = generator.generate_from_phase_mask(
+            phase_profile=phase_grid,
+            amplitude=amplitude_grid,
+            num_samples=num_rays
+        )
+        
+        # 3. Store Data
+        # Input: (p, d_in=[0,0,1], l)
+        # Target: (d_out=WDF_dir)
+        
+        inputs = data['ray_origins']
+        targets_dir = data['ray_directions']
+        targets_omega = torch.zeros(inputs.shape[0], 1, device=self.device)
+        
+        self.train_inputs = torch.cat([
+            inputs, 
+            torch.tensor([[0,0,1]], device=self.device).expand(len(inputs), -1),
+            data['wavelengths']
+        ], dim=1).float()
+        
+        self.train_targets = torch.cat([
+            targets_dir,
+            targets_omega
+        ], dim=1).float()
+        
+        return f"Success: Generated {len(self.train_inputs)} WDF samples (Phase-Space)."
 
     def debug_trace_ray(self, x, y, angle_x, angle_y):
         """
