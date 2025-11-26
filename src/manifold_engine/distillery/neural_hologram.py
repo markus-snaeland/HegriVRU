@@ -160,6 +160,11 @@ class NeuralHologram3D(nn.Module):
     ):
         super().__init__()
         
+        # Store architecture params for serialization
+        self.hidden_dim = hidden_dim
+        self.num_layers = num_layers
+        self.omega_0 = omega_0
+        
         # Build SIREN network
         layers = []
         
