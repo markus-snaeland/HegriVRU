@@ -319,6 +319,7 @@ Static holograms encode frozen geometry. But games need:
 - Water rippling
 - Characters animating
 - Day/night lighting changes
+- **Full destructibility** - cut, chop, slice anything
 
 ### The Solution: Parametric Holograms
 
@@ -404,6 +405,76 @@ The hologram learns the mapping:
 ```
 (position, direction, wavelength, time, environment) -> optical_routing
 ```
+
+### Full Destructibility: Cuts as Parameters
+
+Every object in HEGRI can be cut, chopped, sliced, or destroyed - down to the quantum level. This isn't a special system bolted on; it's a natural consequence of parametric holograms.
+
+**The Insight**: A cut plane is just another parameter, like wind or time.
+
+```python
+# Windmill: blade angle is a parameter
+routing = windmill_hologram(ray, blade_angle=45.0)
+
+# Tree: cut planes are parameters  
+routing = tree_hologram(ray, cuts=[Plane(z=2.0, normal=UP)])
+```
+
+If a windmill can learn blade rotation (which completely changes geometry every frame), a tree can learn arbitrary cuts. Both are continuous functions over their parameter space.
+
+**Training for Cuts**:
+
+```python
+for sample in training_samples:
+    # Random cut configuration
+    num_cuts = random.randint(0, max_cuts)
+    cut_planes = [random_plane() for _ in range(num_cuts)]
+    
+    # Oracle computes exact appearance with these cuts
+    routing = oracle.query(ray, cuts=cut_planes)
+    
+    # Hologram learns the full parameter space
+    train(hologram, ray, cuts=cut_planes, target=routing)
+```
+
+The hologram learns:
+- No cuts: Full object appearance
+- Single cut: Two pieces, interior surface revealed
+- Multiple cuts: Slices, chunks, splinters
+- Interior material: Wood grain, crystal structure, metal composition
+- Wave effects: Diffraction at cut edges, interference in thin slices
+
+**Entity Splitting (Game Logic)**:
+
+When a cut occurs, the game creates new entities:
+
+```
+Tree Entity                     
+├── csg: TreeCSG(genetics, age)
+├── cuts: []                    
+├── transform: world position   
+│                               
+│  [PLAYER CHOPS AT z=2m]               
+│         │                     
+│         ▼                     
+│                               
+├── Stump Entity                    Log Entity
+│   ├── csg: TreeCSG (shared)       ├── csg: TreeCSG (shared)
+│   ├── cuts: [Plane(z=2, DOWN)]    ├── cuts: [Plane(z=2, UP)]
+│   └── transform: original pos     └── transform: physics-driven
+```
+
+Each entity references the SAME hologram but with different cut parameters. The hologram handles rendering; the game handles physics and interaction.
+
+**Why This Works at Quantum Level**:
+
+Because HEGRI uses wave optics, not ray approximations:
+- Cutting a thin slice creates a **diffractive element**
+- The hologram learns the **interference patterns**
+- Sub-wavelength cuts produce **quantum optical effects**
+- All physically accurate, all O(1) at runtime
+
+A player slicing a crystal creates actual diffraction gratings. Chopping wood reveals actual grain patterns. Shattering glass produces shards with correct caustics. The physics is in the training; the runtime is just inference.
 
 ---
 
@@ -525,6 +596,10 @@ routing = hologram.query_manifold(rays, lod)
 - [ ] State compression via PCA
 - [ ] Dynamic training pipeline
 - [ ] Parametric CSG with time
+- [ ] **Cut planes as hologram parameters**
+- [ ] **Interior material training (wood grain, crystal structure)**
+- [ ] **Entity splitting on cut (game logic layer)**
+- [ ] **Multi-cut parameter encoding**
 
 ### Phase 5: Production
 - [ ] GPU-optimized inference
@@ -561,6 +636,9 @@ The vision is an open-world RPG where:
 - Every gem refracts with spectral dispersion
 - Every surface has correct Fresnel reflections
 - The world extends to the horizon with no LOD pop-in
+- **Every object can be cut, chopped, or destroyed - down to quantum level**
+- **Slicing a crystal creates real diffraction patterns**
+- **Chopping wood reveals actual grain structure**
 - It runs on a five-year-old laptop
 
 This is not science fiction. This is HEGRI.
