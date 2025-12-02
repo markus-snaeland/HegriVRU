@@ -75,6 +75,9 @@ class OracleScheduler:
             # Refraction/Reflection (handled by primitive, returning next_direction)
             new_directions = routing.next_direction
             
+            # DEBUG: Check shapes
+            # print(f"Oracle: hit_mask={hit_mask.shape}, new_directions={new_directions.shape}, origins={active_packet.origins.shape}")
+            
             # --- QUANTUM PHASE EVOLUTION ---
             # dPhi = (2 * pi / lambda) * n * distance
             # distance = geometric_depth

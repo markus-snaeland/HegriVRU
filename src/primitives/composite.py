@@ -118,11 +118,13 @@ class CompositePrimitive(IPrimitiveAnchor):
         depths = []
         for r in responses:
             # Use geometric depth, but check hit_mask
-            d = r.geometric_depth.squeeze(-1)
+            d = r.geometric_depth.squeeze(-1) if r.geometric_depth.dim() > 1 else r.geometric_depth
             # If not hit, depth is infinite
-            # hit_mask might be [N, 1] or [N]
+            # hit_mask might be [N, 1] or [N] or even [1, 1] for single ray
             mask = r.hit_mask.squeeze()
             if mask.dim() == 0: mask = mask.unsqueeze(0)
+            # Ensure d is also 1D
+            if d.dim() == 0: d = d.unsqueeze(0)
             
             safe_d = torch.where(mask, d, torch.tensor(float('inf'), device=self.device))
             depths.append(safe_d)
@@ -134,64 +136,84 @@ class CompositePrimitive(IPrimitiveAnchor):
         # Compose result
         N = local_rays.origins.shape[0]
         
-        # We need to select from responses based on nearest_idx
-        # This is inefficient in python loop but safe
+        # Initialize accumulators with the first primitive's structure (cloned)
+        # We will overwrite based on winner mask
         
-        # Initialize with first primitive's result structure (clone to be safe)
-        # Or create zeros
-        # Better to gather.
-        
-        # We can't easily gather from a list of objects without stacking them.
-        # Let's iterate per ray or use masks if num_prims is small.
-        
-        # Optimized: Iterate primitives and update where it is the winner
-        
-        final_next_dir = torch.zeros_like(local_rays.directions)
-        final_normal = torch.zeros_like(local_rays.directions)
-        final_depth = torch.zeros_like(min_depth).unsqueeze(-1)
-        final_hit = torch.zeros_like(min_depth, dtype=torch.bool)
-        final_delta = torch.zeros_like(min_depth).unsqueeze(-1)
-        
-        # We need a base routing tensor to fill
-        # Let's start with the first one (even if not hit)
-        # Actually, better to loop and mask.
-        
-        final_routing = None
-        
-        for i, resp in enumerate(responses):
-            is_winner = (nearest_idx == i) & (min_depth < float('inf'))
+        # Helper to gather fields
+        def gather_field(field_name, default_val=None):
+            # Stack fields from all responses
+            # Handle None fields and ensure consistent shapes
+            tensors = []
+            for r in responses:
+                val = getattr(r, field_name)
+                if val is None:
+                    # Create dummy tensor matching shape of others
+                    if default_val is not None:
+                        val = default_val
+                    else:
+                        # Try to infer from next_direction
+                        shape = list(r.next_direction.shape)
+                        # If vector field (pol, pos, normal) -> [N, 3]
+                        # If scalar (opl, phase, amp) -> [N, 1]
+                        if field_name in ['next_polarization', 'next_position', 'surface_normal']:
+                            shape[-1] = 3
+                        else:
+                            shape[-1] = 1
+                        val = torch.zeros(shape, device=self.device)
+                
+                # Ensure consistent dimensions for stacking
+                # All tensors should be [N, ...] where N matches
+                if val.dim() == 1:
+                    val = val.unsqueeze(-1)  # [N] -> [N, 1]
+                elif val.dim() == 0:
+                    val = val.unsqueeze(0).unsqueeze(-1)  # [] -> [1, 1]
+                
+                tensors.append(val)
             
-            if final_routing is None:
-                final_routing = resp
-                # But we need to zero out non-winners? 
-                # No, we will overwrite.
-                # But resp has structure.
-                # We want to create a new RoutingTensor that combines them.
-                # Or copy resp 0 and update.
-                
-                # Let's construct fields
-                final_next_dir = resp.next_direction.clone()
-                final_normal = resp.surface_normal.clone()
-                final_depth = resp.geometric_depth.clone()
-                final_hit = resp.hit_mask.clone()
-                final_delta = resp.delta_omega.clone()
-                # ... copy other fields ...
-            else:
-                mask = is_winner.unsqueeze(-1)
-                final_next_dir = torch.where(mask, resp.next_direction, final_next_dir)
-                final_normal = torch.where(mask, resp.surface_normal, final_normal)
-                final_depth = torch.where(mask, resp.geometric_depth, final_depth)
-                final_hit = torch.where(is_winner.unsqueeze(-1) if resp.hit_mask.dim()>1 else is_winner, resp.hit_mask, final_hit)
-                final_delta = torch.where(mask, resp.delta_omega, final_delta)
-                
+            stacked = torch.stack(tensors, dim=1) # [N, num_prims, ...]
+            
+            # Gather
+            # nearest_idx: [N] -> [N, 1, ...]
+            idx_expanded = nearest_idx.view(N, 1, *([1]*(stacked.dim()-2)))
+            idx_expanded = idx_expanded.expand(-1, -1, *stacked.shape[2:])
+            
+            gathered = torch.gather(stacked, 1, idx_expanded).squeeze(1)
+            return gathered
+
+        final_next_dir = gather_field('next_direction')
+        final_normal = gather_field('surface_normal')
+        final_depth = gather_field('geometric_depth')
+        final_hit = gather_field('hit_mask')
+        final_delta = gather_field('delta_omega')
+        final_mat_id = gather_field('material_id')
+        final_phase = gather_field('phase_shift')
+        final_opl = gather_field('optical_path_length')
+        final_amp = gather_field('fresnel_coeff')
+        final_pol = gather_field('next_polarization')
+        final_pos = gather_field('next_position')
+        
+        # Handle misses (infinite depth)
+        # If min_depth is inf, then no hit.
+        # We should probably return the "miss" state (pass through)
+        # But query_manifold usually returns "what happened".
+        # If no hit, hit_mask is False.
+        
+        # Ensure hit_mask is consistent with min_depth
+        no_hit = min_depth == float('inf')
+        final_hit = final_hit & (~no_hit.unsqueeze(-1))
+        
         return RoutingTensor3D(
             next_direction=final_next_dir,
             surface_normal=final_normal,
             geometric_depth=final_depth,
             hit_mask=final_hit,
             delta_omega=final_delta,
-            material_id=torch.zeros_like(final_depth, dtype=torch.long), # TODO: Propagate material ID
-            angular_divergence=torch.zeros_like(final_depth)
+            material_id=final_mat_id,
+            phase_shift=final_phase,
+            optical_path_length=final_opl,
+            fresnel_coeff=final_amp,
+            next_polarization=final_pol,
+            next_position=final_pos
         )
 
     def get_frequency_bound(self) -> float:

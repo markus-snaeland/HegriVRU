@@ -6,6 +6,32 @@ HegriVRU is a deterministic, infinite-resolution volumetric physics engine that 
 
 ---
 
+## 📚 **Terminology System**
+
+HegriVRU integrates **quantum mechanics, wave optics, symplectic geometry, and neural computation**. Without rigorous terminology, concepts become ambiguous across disciplines. See **[terminology/README.md](terminology/README.md)** for complete documentation.
+
+### ⚠️ **Critical Disambiguation**
+The term **"forward"** has **four incompatible meanings** in HegriVRU:
+- **field-forward**: Physics time evolution (t→t+Δt) - Maxwell equations, wave propagation
+- **causal-forward**: Source→Sensor photon path - Traditional path tracing
+- **causal-backward**: Sensor→Source demand (**HegriVRU's approach**) - Backward ray tracing
+- **nn-forward**: Neural network inference - Forward pass through SIREN/Hopfield
+
+**Rule**: Always use prefixed terminology. See [CAUSALITY_DISAMBIGUATION.md](terminology/CAUSALITY_DISAMBIGUATION.md).
+
+### **Quick Reference**
+| Document | Purpose |
+|----------|---------|
+| [ABSTRACTION_LEVELS.md](terminology/ABSTRACTION_LEVELS.md) | 4-level physics hierarchy (Quantum→Wave→Geometric→Neural) |
+| [FIELD_THEORY.md](terminology/FIELD_THEORY.md) | Green's functions, Wigner bridge, Angular Spectrum Method |
+| [NEURAL_UNCERTAINTY.md](terminology/NEURAL_UNCERTAINTY.md) | Why neural? Heisenberg uncertainty + O(ε⁻⁵)→O(ε⁻²) reduction |
+| [MATHEMATICAL_FOUNDATIONS.md](terminology/MATHEMATICAL_FOUNDATIONS.md) | Rigorous derivations with literature citations |
+| [CODE_CROSS_REFERENCE.md](terminology/CODE_CROSS_REFERENCE.md) | Terminology→implementation mappings (file:line precision) |
+
+**Core Terms**: Quantum Vibe, Shimmerbox, Wormhole, Potato, SIREN, Hopfield Router, Norn Sirens (Urður/Verðandi/Skuld), Contribution Manifold
+
+---
+
 ## **🚀 Current Status: Phase 1 Partial Completion (November 24, 2025)**
 
 **Progress:** Core physics-first architecture foundations established; backward manifold sampler (2D circle POC) operational; documentation hardened (glossary, loss spec, sampling algorithm).

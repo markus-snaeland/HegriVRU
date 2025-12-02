@@ -248,9 +248,10 @@ class NeuralHologramPrimitive(IPrimitiveAnchor):
             torch.ones_like(pred_delta_omega)
         )
         
-        # Ensure hit_mask is proper shape
-        if hit_mask.dim() == 1:
-            hit_mask_out = hit_mask.unsqueeze(-1)
+        # Ensure hit_mask is proper shape [N]
+        # RoutingTensor3D expects [N] for boolean mask
+        if hit_mask.dim() > 1:
+            hit_mask_out = hit_mask.squeeze()
         else:
             hit_mask_out = hit_mask
         

@@ -426,3 +426,274 @@ class TemporalNeuralHologram3D(nn.Module):
         N = positions.shape[0]
         time = torch.zeros(N, 1, device=positions.device)
         return self.forward(positions, directions, time, wavelengths)
+
+
+class NeuralRayTransfer3D(nn.Module):
+    """
+    Neural Ray Transfer Field (NRTF) with Full Wave State.
+    
+    Learns the mapping: Wave_in (10D) -> Wave_out (12D)
+    
+    Input: (x, y, z, dir_x, dir_y, dir_z, wavelength, pol_x, pol_y, pol_z) - 10D
+    Output: (out_x, out_y, out_z, out_dir_x, out_dir_y, out_dir_z, delta_omega, 
+             out_pol_x, out_pol_y, out_pol_z, delta_opl, amplitude_factor) - 12D
+    
+    Uses SIREN architecture to capture high-frequency optical manifolds.
+    """
+    
+    def __init__(
+        self,
+        hidden_dim: int = 256,
+        num_layers: int = 5,
+        omega_0: float = 30.0
+    ):
+        super().__init__()
+        
+        self.hidden_dim = hidden_dim
+        self.num_layers = num_layers
+        self.omega_0 = omega_0
+        
+        layers = []
+        
+        # Input: 10D
+        layers.append(SirenLayer(
+            in_features=10,
+            out_features=hidden_dim,
+            omega_0=omega_0,
+            is_first=True
+        ))
+        
+        for _ in range(num_layers - 2):
+            layers.append(SirenLayer(
+                in_features=hidden_dim,
+                out_features=hidden_dim,
+                omega_0=omega_0
+            ))
+            
+        # Output: 12D
+        layers.append(SirenLayer(
+            in_features=hidden_dim,
+            out_features=12,
+            omega_0=omega_0,
+            is_last=True
+        ))
+        
+        self.network = nn.Sequential(*layers)
+        
+    def forward(
+        self,
+        positions: torch.Tensor,
+        directions: torch.Tensor,
+        wavelengths: torch.Tensor,
+        polarizations: Optional[torch.Tensor] = None
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Predict exit wave state.
+        
+        Returns:
+            pred_origins: [N, 3]
+            pred_directions: [N, 3]
+            pred_omega: [N, 1]
+            pred_polarization: [N, 3]
+            pred_opl: [N, 1]
+            pred_amplitude: [N, 1]
+        """
+        if polarizations is None:
+            polarizations = torch.zeros_like(positions) # Default to zero if not provided
+            
+        x = torch.cat([positions, directions, wavelengths, polarizations], dim=1)
+        out = self.network(x)
+        
+        # Split output
+        pred_origins = out[:, :3]
+        pred_dirs = out[:, 3:6]
+        pred_omega = out[:, 6:7]
+        pred_pol = out[:, 7:10]
+        pred_opl = out[:, 10:11]
+        pred_amp = out[:, 11:12]
+        
+        # Apply physical constraints
+        pred_omega = torch.nn.functional.softplus(pred_omega) # Divergence > 0
+        pred_opl = torch.nn.functional.softplus(pred_opl)     # OPL > 0
+        pred_amp = torch.sigmoid(pred_amp)                    # Amplitude in [0, 1]
+        
+        # Normalize direction
+        pred_dirs = pred_dirs / (torch.norm(pred_dirs, dim=1, keepdim=True) + 1e-8)
+        
+        # Normalize polarization
+        pred_pol = pred_pol / (torch.norm(pred_pol, dim=1, keepdim=True) + 1e-8)
+        
+        return pred_origins, pred_dirs, pred_omega, pred_pol, pred_opl, pred_amp
+
+
+class HopfieldLayer(nn.Module):
+    """
+    Continuous Hopfield / Associative Memory Layer.
+    
+    Stores key-value pairs in a latent space.
+    Query is derived from input latent.
+    Output is weighted sum of values based on attention/energy.
+    
+    Energy: E = beta * Q @ K.T
+    Weights: softmax(E)
+    Output: Weights @ V
+    """
+    def __init__(self, dim: int, num_patterns: int = 512, beta: float = 1.0):
+        super().__init__()
+        self.dim = dim
+        self.num_patterns = num_patterns
+        self.beta = beta
+        
+        # Learnable Keys and Values
+        self.keys = nn.Parameter(torch.randn(num_patterns, dim) * 0.02)
+        self.values = nn.Parameter(torch.randn(num_patterns, dim) * 0.02)
+        
+        # Query projection (optional, can be identity)
+        self.query_proj = nn.Linear(dim, dim)
+        
+    def forward(self, x: torch.Tensor, return_attn: bool = False) -> torch.Tensor:
+        # x: [Batch, Dim]
+        
+        # Generate Query
+        q = self.query_proj(x) # [Batch, Dim]
+        
+        # Compute Energy / Attention Scores
+        # [Batch, Dim] @ [Dim, NumPatterns] -> [Batch, NumPatterns]
+        energy = self.beta * torch.matmul(q, self.keys.T)
+        
+        # Softmax
+        attn = torch.softmax(energy, dim=1)
+        
+        # Retrieve Values
+        # [Batch, NumPatterns] @ [NumPatterns, Dim] -> [Batch, Dim]
+        out = torch.matmul(attn, self.values)
+        
+        if return_attn:
+            return out, attn
+        return out
+
+
+class HopfieldRayTransfer3D(nn.Module):
+    """
+    3DNeuro + Hopfield Hybrid Architecture.
+    
+    1. SIREN Trunk (Encoder): Encodes 10D input wave state into latent 'quantum vibes'.
+    2. Hopfield Layer: Associative memory that handles routing jumps and multi-modal paths.
+       - Key: Heavily biased by spatial position (wormhole entry).
+       - Value: Latent exit state.
+    3. SIREN Head (Decoder): Decodes latent exit state to 12D physical output.
+    """
+    def __init__(
+        self,
+        hidden_dim: int = 256,
+        num_layers_trunk: int = 4,
+        num_layers_head: int = 3,
+        num_patterns: int = 1024,
+        omega_0: float = 30.0
+    ):
+        super().__init__()
+        
+        # --- 1. SIREN Trunk (Encoder) ---
+        trunk_layers = []
+        # Input: 10D (Pos, Dir, Wave, Pol)
+        trunk_layers.append(SirenLayer(10, hidden_dim, omega_0=omega_0, is_first=True))
+        for _ in range(num_layers_trunk - 1):
+            trunk_layers.append(SirenLayer(hidden_dim, hidden_dim, omega_0=omega_0))
+        self.trunk = nn.Sequential(*trunk_layers)
+        
+        # --- 2. Hopfield Associative Memory ---
+        self.hopfield = HopfieldLayer(hidden_dim, num_patterns=num_patterns)
+        
+        # --- 3. SIREN Head (Decoder) ---
+        head_layers = []
+        for _ in range(num_layers_head - 1):
+            head_layers.append(SirenLayer(hidden_dim, hidden_dim, omega_0=omega_0))
+        # Output: 12D
+        head_layers.append(SirenLayer(hidden_dim, 12, omega_0=omega_0, is_last=True))
+        self.head = nn.Sequential(*head_layers)
+        
+    def forward(
+        self,
+        positions: torch.Tensor,
+        directions: torch.Tensor,
+        wavelengths: torch.Tensor,
+        polarizations: Optional[torch.Tensor] = None,
+        return_attn: bool = False
+    ) -> Tuple[torch.Tensor, ...]:
+        
+        if polarizations is None:
+            polarizations = torch.zeros_like(positions)
+            
+        # 1. Encode Input Wave State
+        x_in = torch.cat([positions, directions, wavelengths, polarizations], dim=1)
+        latent_in = self.trunk(x_in)
+        
+        # 2. Hopfield Routing (Wormhole)
+        # The Hopfield layer uses the latent state (which contains position info) as the query
+        # to find the matching "exit" latent state.
+        # We add a residual connection to allow smooth pass-through of simple features
+        if return_attn:
+            latent_memory, attn = self.hopfield(latent_in, return_attn=True)
+        else:
+            latent_memory = self.hopfield(latent_in)
+            
+        latent_out = latent_in + latent_memory
+        
+        # 3. Decode Output Wave State
+        out = self.head(latent_out)
+        
+        # Split output
+        pred_origins = out[:, :3]
+        pred_dirs = out[:, 3:6]
+        pred_omega = out[:, 6:7]
+        pred_pol = out[:, 7:10]
+        pred_opl = out[:, 10:11]
+        pred_amp = out[:, 11:12]
+        
+        # Apply physical constraints
+        pred_omega = torch.nn.functional.softplus(pred_omega)
+        pred_opl = torch.nn.functional.softplus(pred_opl)
+        pred_amp = torch.sigmoid(pred_amp)
+        
+        # Normalize vectors
+        pred_dirs = pred_dirs / (torch.norm(pred_dirs, dim=1, keepdim=True) + 1e-8)
+        pred_pol = pred_pol / (torch.norm(pred_pol, dim=1, keepdim=True) + 1e-8)
+        
+        if return_attn:
+            return pred_origins, pred_dirs, pred_omega, pred_pol, pred_opl, pred_amp, attn
+            
+        return pred_origins, pred_dirs, pred_omega, pred_pol, pred_opl, pred_amp
+    
+    def analyze_wormholes(self) -> Dict[str, torch.Tensor]:
+        """
+        Pre-compute the physical exit properties of all wormholes (Hopfield patterns).
+        This allows the 'Front Sirens' to know where they are pointing.
+        
+        Returns:
+            Dict containing 'positions', 'directions', 'amplitudes' of all 1024 patterns.
+        """
+        # The 'Values' in the Hopfield layer represent the latent exit states
+        # We can decode them directly to see what they represent physically
+        latent_values = self.hopfield.values # [NumPatterns, Dim]
+        
+        # Decode
+        with torch.no_grad():
+            out = self.head(latent_values)
+            
+        # Split output
+        pred_origins = out[:, :3]
+        pred_dirs = out[:, 3:6]
+        pred_omega = out[:, 6:7]
+        pred_pol = out[:, 7:10]
+        pred_opl = out[:, 10:11]
+        pred_amp = out[:, 11:12]
+        
+        # Normalize
+        pred_dirs = pred_dirs / (torch.norm(pred_dirs, dim=1, keepdim=True) + 1e-8)
+        pred_amp = torch.sigmoid(pred_amp)
+        
+        return {
+            "positions": pred_origins,
+            "directions": pred_dirs,
+            "amplitudes": pred_amp
+        }

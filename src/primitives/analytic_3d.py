@@ -210,190 +210,307 @@ class AnalyticSphere3D(IPrimitiveAnchor):
     ) -> RoutingTensor3D:
         """
         Invariant I₃: Exact analytic Snell routing for a 3D sphere.
-        
-        Args:
-            local_rays: WavePacket3D in primitive's local space
-            lod_budget: [N] "Ticket Price" renderer is willing to pay
-        
-        Returns:
-            RoutingTensor3D with exact routing information.
+        Uses trace_volume to compute full path (Entry -> Exit).
         """
+        # 1. Trace Volume (Full Path)
+        final_origins, final_directions, final_pol, final_opl, final_amp, valid_mask = self.trace_volume(local_rays)
+        
+        # 2. Calculate Surface Normal (at Entry) for reference
+        # We need to re-calculate entry intersection to get the entry normal
+        # Or we can just use the normal at the final_origins if it's a surface point?
+        # But final_origins is the EXIT point.
+        # The 'surface_normal' field in RoutingTensor3D is ambiguous for a volume.
+        # Usually it means "normal at the point of interaction".
+        # For a thick lens, maybe we return the entry normal?
+        
+        # Let's re-calculate entry normal quickly
         x = local_rays.origins
         omega = local_rays.directions
-        wavelength = local_rays.wavelengths
         
-        N = len(x)
-        epsilon = 1e-8
-        
-        # Ray-sphere intersection
         oc = x - self.center
         a = torch.sum(omega**2, dim=1, keepdim=True)
         b = 2.0 * torch.sum(oc * omega, dim=1, keepdim=True)
         c = torch.sum(oc**2, dim=1, keepdim=True) - self.radius**2
         
         discriminant = b**2 - 4*a*c
-        has_intersection = (discriminant >= 0)
+        sqrt_disc = torch.sqrt(torch.clamp(discriminant, min=0.0))
+        t1 = (-b - sqrt_disc) / (2*a)
+        t2 = (-b + sqrt_disc) / (2*a)
+        t_enter = torch.where(t1 > -1e-5, t1, t2)
         
-        t = torch.full((N, 1), float('inf'), device=self.device)
-        valid_disc = has_intersection.squeeze()
-        if valid_disc.any():
-            # Ensure we handle scalar/0-d tensors correctly if N=1
-            if valid_disc.dim() == 0:
-                if valid_disc:
-                    sqrt_disc = torch.sqrt(discriminant[0])
-                    t1 = (-b[0] - sqrt_disc) / (2*a[0])
-                    t2 = (-b[0] + sqrt_disc) / (2*a[0])
-                    t[0] = min(t1, t2)
-            else:
-                sqrt_disc = torch.sqrt(discriminant[valid_disc])
-                t1 = (-b[valid_disc] - sqrt_disc) / (2*a[valid_disc])
-                t2 = (-b[valid_disc] + sqrt_disc) / (2*a[valid_disc])
-                
-                # Handle rays starting inside: t1 < 0, t2 > 0
-                # We want the smallest POSITIVE t
-                # Since t1 < t2 always:
-                # - If t1 > eps: Outside, hitting front. Take t1.
-                # - If t1 < eps: Inside (or miss). Take t2.
-                # - If t2 < eps: Miss (behind). t becomes negative, filtered later.
-                
-                t_final = torch.where(t1 > 1e-6, t1, t2)
-                t[valid_disc] = t_final
-
-        # Avoid NaNs/Infs in hit points
-        t_safe_calc = torch.where(torch.isinf(t), torch.zeros_like(t), t)
-        hit_points = x + t_safe_calc * omega
+        p_enter = x + t_enter * omega
+        normal_entry = (p_enter - self.center) / self.radius
+        normal_entry = normal_entry / (torch.norm(normal_entry, dim=1, keepdim=True) + 1e-8)
         
-        normal = (hit_points - self.center) / (self.radius + epsilon)
-        # Normalize to ensure unit vector
-        normal = normal / (torch.norm(normal, dim=1, keepdim=True) + epsilon)
+        # Handle misses
+        safe_normal = torch.tensor([0.0, 0.0, 1.0], device=self.device).expand_as(normal_entry)
+        normal = torch.where(valid_mask.unsqueeze(-1), normal_entry, safe_normal)
         
-        # Snell's Law
-        cos_i = -torch.sum(omega * normal, dim=1, keepdim=True)
-        entering = cos_i > 0
+        # 3. Calculate Delta Omega (Jacobian)
+        # For a sphere, this is complex. We'll use the conservative bound or the surface approximation.
+        # The surface approximation (single refraction) is:
+        # delta_omega = (n1 * cos_i) / (n2 * cos_t)
+        # For two refractions (Entry + Exit), it's the product of Jacobians + distance term.
+        # For now, we'll use the single surface approximation at entry as a heuristic, 
+        # or just 1.0 since we are training end-to-end.
+        delta_omega = torch.ones(len(x), 1, device=self.device)
         
-        n1 = torch.where(entering, self.n_exterior, self.n_interior)
-        n2 = torch.where(entering, self.n_interior, self.n_exterior)
+        # 4. Geometric Depth
+        # Distance between entry and exit
+        # trace_volume returns final_origins (exit)
+        # geometric_depth = ||final_origins - p_enter||
+        geometric_depth = torch.norm(final_origins - p_enter, dim=1, keepdim=True)
+        geometric_depth = torch.where(valid_mask.unsqueeze(-1), geometric_depth, torch.zeros_like(geometric_depth))
         
-        normal_oriented = torch.where(entering, normal, -normal)
-        cos_i = torch.abs(cos_i)
+        # 5. Phase Shift
+        k = 2 * np.pi / (local_rays.wavelengths + 1e-8)
+        phase_shift = k * final_opl
         
-        eta = n1 / n2
-        sin_i_sq = 1 - cos_i**2
-        sin_t_sq = eta**2 * sin_i_sq
-        
-        tir_mask = (sin_t_sq > 1.0 - epsilon).squeeze()
-        
-        cos_t = torch.sqrt(torch.clamp(1 - sin_t_sq, min=0.0))
-        refracted = eta * omega + (eta * cos_i - cos_t) * normal_oriented
-        refracted = refracted / (torch.norm(refracted, dim=1, keepdim=True) + epsilon)
-        
-        reflected = omega - 2 * (omega * normal_oriented).sum(dim=1, keepdim=True) * normal_oriented
-        
-        # Handle TIR
-        if tir_mask.dim() == 0:
-             next_direction = reflected if tir_mask else refracted
-        else:
-             next_direction = torch.where(tir_mask.unsqueeze(-1), reflected, refracted)
-        
-        # Jacobian
-        delta_omega = torch.abs((n1 * cos_i) / (n2 * cos_t + epsilon))
-        if tir_mask.dim() == 0:
-             if tir_mask: delta_omega = torch.ones_like(delta_omega)
-        else:
-             delta_omega = torch.where(tir_mask.unsqueeze(-1), torch.ones_like(delta_omega), delta_omega)
-        
-        # Fresnel Equations (Unpolarized)
-        den_s = n1 * cos_i + n2 * cos_t + epsilon
-        den_p = n1 * cos_t + n2 * cos_i + epsilon
-        
-        num_s = torch.abs(n1 * cos_i - n2 * cos_t)
-        num_p = torch.abs(n1 * cos_t - n2 * cos_i)
-        
-        rs = (num_s / den_s) ** 2
-        rp = (num_p / den_p) ** 2
-        
-        fresnel_r = (rs + rp) / 2.0
-        
-        if tir_mask.dim() == 0:
-             if tir_mask: fresnel_r = torch.ones_like(fresnel_r)
-        else:
-             fresnel_r = torch.where(tir_mask.unsqueeze(-1), torch.ones_like(fresnel_r), fresnel_r)
-
-        # --- PURE WAVE THEORY: POLARIZATION ROTATION ---
-        s_vec = torch.cross(omega, normal_oriented, dim=1)
-        s_norm = torch.norm(s_vec, dim=1, keepdim=True) + epsilon
-        s_vec = s_vec / s_norm
-        
-        p_in = torch.cross(omega, s_vec, dim=1)
-        
-        p_out = torch.cross(next_direction, s_vec, dim=1)
-        
-        next_polarization = None
-        if local_rays.polarization is not None:
-            P_in = local_rays.polarization
-            E_s = torch.sum(P_in * s_vec, dim=1, keepdim=True)
-            E_p = torch.sum(P_in * p_in, dim=1, keepdim=True)
-            
-            # Amplitude Coefficients
-            r_s_amp = (n1 * cos_i - n2 * cos_t) / den_s
-            r_p_amp = (n2 * cos_i - n1 * cos_t) / den_p
-            t_s_amp = (2 * n1 * cos_i) / den_s
-            t_p_amp = (2 * n1 * cos_i) / den_p
-            
-            is_reflection = tir_mask | (torch.sum(next_direction * normal_oriented, dim=1) > 0)
-            if is_reflection.dim() == 0:
-                 is_reflection = is_reflection.unsqueeze(0)
-            
-            is_refl_expanded = is_reflection.unsqueeze(-1)
-            
-            coeff_s = torch.where(is_refl_expanded, r_s_amp, t_s_amp)
-            coeff_p = torch.where(is_refl_expanded, r_p_amp, t_p_amp)
-            
-            E_s_out = E_s * coeff_s
-            E_p_out = E_p * coeff_p
-            
-            next_polarization = E_s_out * s_vec + E_p_out * p_out
-        
-        # Hit Mask
-        has_positive_t = (t.squeeze() >= -epsilon)
-        valid_mask_squeezed = has_intersection.squeeze() & ~tir_mask & has_positive_t
-        
-        if valid_mask_squeezed.dim() == 0:
-            hit_mask = valid_mask_squeezed.unsqueeze(0).unsqueeze(1)
-        elif valid_mask_squeezed.dim() == 1:
-            hit_mask = valid_mask_squeezed.unsqueeze(1)
-        else:
-            hit_mask = valid_mask_squeezed
-        
-        next_direction = torch.where(hit_mask, next_direction, omega)
-        delta_omega = torch.where(hit_mask, delta_omega, torch.zeros_like(delta_omega))
-        fresnel_r = torch.where(hit_mask, fresnel_r, torch.zeros_like(fresnel_r))
-        
-        safe_normal = torch.tensor([0.0, 0.0, 1.0], device=self.device).expand_as(normal)
-        normal = torch.where(hit_mask, normal, safe_normal)
-        
-        # Phase Shift & OPL
-        k = 2 * np.pi / (wavelength + 1e-8)
-        t_safe = torch.where(torch.isinf(t), torch.zeros_like(t), t)
-        t_safe = torch.clamp(t_safe, min=0.0)
-        
-        phase_shift = k * self.n_exterior * t_safe
-        optical_path_length = self.n_exterior * t_safe
-        
-        mat_id_tensor = torch.full_like(hit_mask, self.material_id_val, dtype=torch.long)
+        mat_id_tensor = torch.full((len(x), 1), self.material_id_val, dtype=torch.long, device=self.device)
 
         return RoutingTensor3D(
-            next_direction=next_direction,
+            next_direction=final_directions,
             surface_normal=normal,
-            geometric_depth=t_safe,
-            hit_mask=hit_mask,
+            geometric_depth=geometric_depth,
+            hit_mask=valid_mask.unsqueeze(-1),
             delta_omega=delta_omega,
             material_id=mat_id_tensor,
             phase_shift=phase_shift,
-            optical_path_length=optical_path_length,
-            fresnel_coeff=fresnel_r,
-            next_polarization=next_polarization
+            optical_path_length=final_opl,
+            fresnel_coeff=final_amp, # Using amplitude as coeff
+            next_polarization=final_pol,
+            next_position=final_origins
         )
+
+    def _apply_fresnel_polarization(self, 
+                                  d_in: torch.Tensor, 
+                                  normal: torch.Tensor, 
+                                  n1: torch.Tensor, 
+                                  n2: torch.Tensor, 
+                                  polarization: Optional[torch.Tensor]) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Apply Fresnel equations to update polarization and calculate transmission amplitude.
+        
+        Args:
+            d_in: Incident direction [N, 3]
+            normal: Surface normal [N, 3]
+            n1: Incident IOR [N, 1]
+            n2: Transmitted IOR [N, 1]
+            polarization: Incident polarization vector [N, 3]
+            
+        Returns:
+            (new_polarization, amplitude_factor)
+        """
+        if polarization is None:
+            # Unpolarized approximation: Average transmission
+            cos_i = -torch.sum(d_in * normal, dim=1, keepdim=True)
+            cos_i = torch.clamp(cos_i, -1.0, 1.0)
+            sin_i2 = 1.0 - cos_i**2
+            eta = n1 / n2
+            sin_t2 = eta**2 * sin_i2
+            
+            # Check TIR
+            tir = (sin_t2 > 1.0)
+            
+            cos_t = torch.sqrt(torch.clamp(1.0 - sin_t2, min=0.0))
+            
+            # Fresnel Amplitude Coefficients (Unpolarized average)
+            # rs = (n1 cos_i - n2 cos_t) / (n1 cos_i + n2 cos_t)
+            # rp = (n2 cos_i - n1 cos_t) / (n2 cos_i + n1 cos_t)
+            # T = 1 - (rs^2 + rp^2)/2
+            
+            num_s = n1 * cos_i - n2 * cos_t
+            den_s = n1 * cos_i + n2 * cos_t
+            rs = num_s / (den_s + 1e-8)
+            
+            num_p = n2 * cos_i - n1 * cos_t
+            den_p = n2 * cos_i + n1 * cos_t
+            rp = num_p / (den_p + 1e-8)
+            
+            R = 0.5 * (rs**2 + rp**2)
+            T = 1.0 - R
+            
+            T = torch.where(tir, torch.zeros_like(T), T)
+            
+            # Return random polarization orthogonal to ray? Or just None?
+            # For now, return None and scalar transmission
+            return None, torch.sqrt(T) # Amplitude is sqrt(Intensity)
+
+        # Polarized Case
+        # s-direction: cross(d_in, normal)
+        s_vec = torch.cross(d_in, normal, dim=1)
+        s_len = torch.norm(s_vec, dim=1, keepdim=True)
+        s_hat = s_vec / (s_len + 1e-8)
+        
+        # p-direction (incident): cross(d_in, s_hat)
+        p_in_hat = torch.cross(d_in, s_hat, dim=1)
+        
+        # Decompose polarization
+        E_s = torch.sum(polarization * s_hat, dim=1, keepdim=True)
+        E_p = torch.sum(polarization * p_in_hat, dim=1, keepdim=True)
+        
+        # Snell's Law for angles
+        cos_i = -torch.sum(d_in * normal, dim=1, keepdim=True)
+        
+        # Ensure normal points against d_in for Fresnel calc
+        # If cos_i < 0, normal points same way as d_in. Flip it.
+        normal_oriented = torch.where(cos_i < 0, -normal, normal)
+        cos_i = torch.abs(cos_i)
+        
+        eta = n1 / n2
+        sin_t2 = eta**2 * (1 - cos_i**2)
+        tir = (sin_t2 > 1.0)
+        cos_t = torch.sqrt(torch.clamp(1.0 - sin_t2, min=0.0))
+        
+        # Fresnel Amplitude Coefficients
+        # t_s = 2 n1 cos_i / (n1 cos_i + n2 cos_t)
+        # t_p = 2 n1 cos_i / (n2 cos_i + n1 cos_t)
+        
+        den_s = n1 * cos_i + n2 * cos_t
+        t_s = (2 * n1 * cos_i) / (den_s + 1e-8)
+        
+        den_p = n2 * cos_i + n1 * cos_t
+        t_p = (2 * n1 * cos_i) / (den_p + 1e-8)
+        
+        # Apply TIR (Transmission = 0)
+        t_s = torch.where(tir, torch.zeros_like(t_s), t_s)
+        t_p = torch.where(tir, torch.zeros_like(t_p), t_p)
+        
+        # Calculate transmitted direction for p_out
+        # Use normal_oriented
+        d_out = eta * d_in + (eta * cos_i - cos_t) * normal_oriented
+        d_out = d_out / (torch.norm(d_out, dim=1, keepdim=True) + 1e-8)
+        
+        # p-direction (transmitted): cross(d_out, s_hat)
+        p_out_hat = torch.cross(d_out, s_hat, dim=1)
+        
+        # Reconstruct polarization
+        E_s_out = E_s * t_s
+        E_p_out = E_p * t_p
+        
+        pol_out = E_s_out * s_hat + E_p_out * p_out_hat
+        
+        # Amplitude factor: |E_out| / |E_in|
+        amp_in = torch.norm(polarization, dim=1, keepdim=True) + 1e-8
+        amp_out = torch.norm(pol_out, dim=1, keepdim=True)
+        amp_factor = amp_out / amp_in
+        
+        return pol_out, amp_factor
+
+    def trace_volume(self, local_rays: WavePacket3D) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Trace rays through the full volume (Entry -> Internal -> Exit).
+        
+        Calculates:
+        1. Entry intersection & refraction
+        2. Internal path to exit point
+        3. Exit refraction
+        4. Polarization rotation & Amplitude attenuation
+        5. Optical Path Length (OPL)
+        
+        Args:
+            local_rays: Input wave packet
+            
+        Returns:
+            (exit_origins, exit_directions, exit_polarization, exit_opl, exit_amplitude, hit_mask)
+        """
+        x = local_rays.origins
+        omega = local_rays.directions
+        pol = local_rays.polarization
+        
+        # --- 1. Entry Intersection ---
+        oc = x - self.center
+        a = torch.sum(omega**2, dim=1, keepdim=True)
+        b = 2.0 * torch.sum(oc * omega, dim=1, keepdim=True)
+        c = torch.sum(oc**2, dim=1, keepdim=True) - self.radius**2
+        
+        discriminant = b**2 - 4*a*c
+        has_intersection = (discriminant >= 0).squeeze()
+        
+        sqrt_disc = torch.sqrt(torch.clamp(discriminant, min=0.0))
+        t1 = (-b - sqrt_disc) / (2*a)
+        t2 = (-b + sqrt_disc) / (2*a)
+        
+        # Allow t near zero (surface start)
+        t_enter = torch.where(t1 > -1e-5, t1, t2)
+        hit_mask = has_intersection & (t_enter.squeeze() > -1e-5)
+        
+        p_enter = x + t_enter * omega
+        n_enter = (p_enter - self.center) / self.radius
+        n_enter = n_enter / (torch.norm(n_enter, dim=1, keepdim=True) + 1e-8)
+        
+        # --- 2. Entry Refraction & Polarization ---
+        n_ext = torch.tensor(self.n_exterior, device=self.device).expand(len(x), 1)
+        n_int = torch.tensor(self.n_interior, device=self.device).expand(len(x), 1)
+        
+        # Refraction direction
+        cos_i = -torch.sum(omega * n_enter, dim=1, keepdim=True)
+        eta = n_ext / n_int
+        sin_t_sq = eta**2 * (1 - cos_i**2)
+        tir_entry = (sin_t_sq > 1.0).squeeze()
+        cos_t = torch.sqrt(torch.clamp(1 - sin_t_sq, min=0.0))
+        d_internal = eta * omega + (eta * cos_i - cos_t) * n_enter
+        d_internal = d_internal / (torch.norm(d_internal, dim=1, keepdim=True) + 1e-8)
+        
+        # Polarization & Amplitude at Entry
+        pol_internal, amp_entry = self._apply_fresnel_polarization(omega, n_enter, n_ext, n_int, pol)
+        
+        # --- 3. Internal Path ---
+        oc_2 = p_enter - self.center
+        b_2 = 2.0 * torch.sum(oc_2 * d_internal, dim=1, keepdim=True)
+        c_2 = torch.sum(oc_2**2, dim=1, keepdim=True) - self.radius**2
+        
+        disc_2 = b_2**2 - 4 * c_2
+        sqrt_disc_2 = torch.sqrt(torch.clamp(disc_2, min=0.0))
+        t_internal_1 = (-b_2 - sqrt_disc_2) / 2.0
+        t_internal_2 = (-b_2 + sqrt_disc_2) / 2.0
+        
+        t_internal = torch.where(t_internal_1 > 1e-4, t_internal_1, t_internal_2)
+        
+        p_exit = p_enter + t_internal * d_internal
+        n_exit = (p_exit - self.center) / self.radius
+        n_exit = n_exit / (torch.norm(n_exit, dim=1, keepdim=True) + 1e-8)
+        
+        # OPL Accumulation
+        opl_internal = t_internal * n_int
+        
+        # --- 4. Exit Refraction & Polarization ---
+        # Normal points OUTWARD. Ray is inside.
+        # We need normal pointing INTO the material of incidence (interior) for standard Fresnel?
+        # No, standard is normal points into the "first" medium?
+        # Let's use consistent convention: Normal points OUTWARD from sphere.
+        # Ray is inside.
+        # Incident vector: d_internal.
+        # Normal: n_exit.
+        # cos_i = -dot(d_internal, -n_exit) = dot(d_internal, n_exit) > 0 usually.
+        
+        # My helper assumes normal points towards the "incoming" side if we want standard cos_i < 0?
+        # Let's adjust: pass -n_exit as normal to helper, so it points INWARD (against ray).
+        
+        pol_exit, amp_exit = self._apply_fresnel_polarization(d_internal, -n_exit, n_int, n_ext, pol_internal)
+        
+        # Refraction direction (Exit)
+        cos_i_exit = -torch.sum(d_internal * (-n_exit), dim=1, keepdim=True)
+        eta_exit = n_int / n_ext
+        sin_t_sq_exit = eta_exit**2 * (1 - cos_i_exit**2)
+        tir_exit = (sin_t_sq_exit > 1.0).squeeze()
+        cos_t_exit = torch.sqrt(torch.clamp(1 - sin_t_sq_exit, min=0.0))
+        d_exit = eta_exit * d_internal + (eta_exit * cos_i_exit - cos_t_exit) * (-n_exit)
+        d_exit = d_exit / (torch.norm(d_exit, dim=1, keepdim=True) + 1e-8)
+        
+        # --- 5. Final Assembly ---
+        valid_mask = hit_mask & (~tir_entry) & (~tir_exit)
+        
+        final_origins = torch.where(valid_mask.unsqueeze(-1), p_exit, x)
+        final_directions = torch.where(valid_mask.unsqueeze(-1), d_exit, omega)
+        
+        # If invalid, polarization/amp/opl are identity/zero
+        final_pol = torch.where(valid_mask.unsqueeze(-1), pol_exit if pol_exit is not None else torch.zeros_like(x), pol if pol is not None else torch.zeros_like(x))
+        final_opl = torch.where(valid_mask.unsqueeze(-1), opl_internal, torch.zeros_like(opl_internal))
+        final_amp = torch.where(valid_mask.unsqueeze(-1), amp_entry * amp_exit, torch.ones_like(amp_entry))
+        
+        return final_origins, final_directions, final_pol, final_opl, final_amp, valid_mask
+
 
     def get_conservative_divergence_bound(self, region: AABB) -> float:
         """Invariant I₄: Conservative divergence bound."""
@@ -559,8 +676,8 @@ class AnalyticBox3D(IPrimitiveAnchor):
         hit_mask = (t_enter <= t_exit) & (t_exit > 0)
         
         # Use t_enter if positive, else t_exit (inside)
-        t = torch.where(t_enter > 0, t_enter, t_exit)
-        hit_mask = hit_mask & (t > 0)
+        t_hit = torch.where(t_enter > 0, t_enter, t_exit)
+        hit_mask = hit_mask & (t_hit > 0)
         
         # Calculate Normal
         is_x = (t_small[:, 0] == t_enter)
@@ -578,21 +695,41 @@ class AnalyticBox3D(IPrimitiveAnchor):
         hit_mask_expanded = hit_mask.unsqueeze(1)
         safe_normal = torch.tensor([0.0, 0.0, 1.0], device=self.device).expand_as(normal)
         normal = torch.where(hit_mask_expanded, normal, safe_normal)
-        t = torch.where(hit_mask, t, torch.full_like(t, float('inf')))
+        t_hit = torch.where(hit_mask, t_hit, torch.full_like(t_hit, float('inf')))
+        
+        # Calculate Exit Position (for volume routing)
+        # If we treat it as a transparent block without refraction (simplified),
+        # the ray exits at t_exit.
+        t_out = torch.where(hit_mask, t_exit, torch.full_like(t_exit, float('inf')))
+        next_position = o + t_out.unsqueeze(1) * d
+        
+        # OPL = distance * IOR
+        dist = t_out - t_hit
+        dist = torch.where(hit_mask, dist, torch.zeros_like(dist))
+        opl = dist * self.ior
+        
+        # Phase Shift
+        k = 2 * np.pi / (local_rays.wavelengths + 1e-8)
+        # Ensure opl is (B, 1) for correct broadcasting with k (B, 1)
+        if opl.dim() == 1:
+            opl = opl.unsqueeze(1)
+            
+        phase = k * opl
         
         mat_id_tensor = torch.full((len(o), 1), self.material_id_val, dtype=torch.long, device=self.device)
 
         return RoutingTensor3D(
-            next_direction=d,
+            next_direction=d, # Simplified: No refraction for box yet
             surface_normal=normal,
-            geometric_depth=t.unsqueeze(1),
+            geometric_depth=t_hit.unsqueeze(1),
             hit_mask=hit_mask.unsqueeze(1),
             delta_omega=torch.ones(len(o), 1, device=self.device),
             material_id=mat_id_tensor,
-            phase_shift=torch.zeros(len(o), 1, device=self.device),
-            optical_path_length=torch.zeros(len(o), 1, device=self.device),
-            fresnel_coeff=torch.zeros(len(o), 1, device=self.device),
-            next_polarization=None
+            phase_shift=phase, # Already (B, 1)
+            optical_path_length=opl, # Already (B, 1)
+            fresnel_coeff=torch.ones(len(o), 1, device=self.device), # Transparent
+            next_polarization=local_rays.polarization, # No change
+            next_position=next_position
         )
 
     def get_conservative_divergence_bound(self, region: AABB) -> float:
@@ -803,6 +940,7 @@ class AnalyticCylinder3D(IPrimitiveAnchor):
     def query_manifold(self, local_rays: WavePacket3D, lod_budget: torch.Tensor) -> RoutingTensor3D:
         o = local_rays.origins
         d = local_rays.directions
+        N = len(o)
         
         # Transform to cylinder local frame where axis is Z?
         # Or vector math. Let's use vector math.
@@ -967,20 +1105,25 @@ class AnalyticCylinder3D(IPrimitiveAnchor):
              next_direction = reflected if tir_mask else refracted
         else:
              next_direction = torch.where(tir_mask.unsqueeze(-1), reflected, refracted)
-             
-        # Jacobian approximation
-        delta_omega = torch.ones((len(o), 1), device=self.device)
         
-        # Output construction
-        mat_id_tensor = torch.full((len(o), 1), self.material_id_val, dtype=torch.long, device=self.device)
+        # Jacobian (simplified for cone)
+        delta_omega = torch.abs((n1 * cos_i) / (n2 * cos_t + 1e-8))
+        if tir_mask.dim() == 0:
+            if tir_mask:
+                delta_omega = torch.ones_like(delta_omega)
+        else:
+            delta_omega = torch.where(tir_mask.unsqueeze(-1), torch.ones_like(delta_omega), delta_omega)
         
-        # Ensure outputs are masked
-        next_direction = torch.where(hit_mask, next_direction, d)
+        # Output
+        next_direction = torch.where(hit_mask.expand_as(next_direction), next_direction, d)
+        t_safe = torch.where(torch.isinf(t), torch.zeros_like(t), t)
+        
+        mat_id_tensor = torch.full((N, 1), self.material_id_val, dtype=torch.long, device=self.device)
         
         return RoutingTensor3D(
             next_direction=next_direction,
             surface_normal=normal,
-            geometric_depth=torch.where(torch.isinf(t), torch.zeros_like(t), t),
+            geometric_depth=t_safe,
             hit_mask=hit_mask,
             delta_omega=delta_omega,
             material_id=mat_id_tensor,
@@ -989,7 +1132,7 @@ class AnalyticCylinder3D(IPrimitiveAnchor):
             fresnel_coeff=torch.zeros_like(t),
             next_polarization=None
         )
-
+    
     def get_conservative_divergence_bound(self, region: AABB) -> float:
         return 1.0
     
@@ -1426,7 +1569,7 @@ def test_analytic_box_3d():
         optical_depth=torch.zeros(1, 1),
         phase=torch.zeros(1, 1),
         amplitude=torch.ones(1, 1),
-        coherence_mask=torch.ones(1, 1),
+               coherence_mask=torch.ones(1, 1),
         lumen_accum=torch.ones(1, 1),
         lumen_threshold=0.01,
         device=device

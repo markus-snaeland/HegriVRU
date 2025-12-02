@@ -204,6 +204,9 @@ class RoutingTensor3D:
     # Material Reference
     material_id: Tensor         # [B, 1] - Pointer to material field latent code
 
+    # Exit Information (NEW - For Ray Transfer)
+    next_position: Optional[Tensor] = None # [B, 3] - Exit point for thick lenses/volumes
+
     angular_divergence: Optional[Tensor] = None # [B, 1] - Lipschitz constant δθ (Ticket Price) - REQUIRED for Manifold
     
     # Wave/Quantum Metrics (NEW - Feynman's Dream)

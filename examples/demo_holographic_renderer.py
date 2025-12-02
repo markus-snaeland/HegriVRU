@@ -105,8 +105,8 @@ def run_renderer_validation():
     print(f"\nSaved result to 'renderer_output.png'")
     
     # Cleanup
-    if os.path.exists("lens.hegri"): os.remove("lens.hegri")
-    if os.path.exists("body.hegri"): os.remove("body.hegri")
+    # if os.path.exists("lens.hegri"): os.remove("lens.hegri")
+    # if os.path.exists("body.hegri"): os.remove("body.hegri")
 
 if __name__ == "__main__":
     run_renderer_validation()

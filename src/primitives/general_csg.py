@@ -607,3 +607,60 @@ class GeneralCSGPrimitive(IPrimitiveAnchor):
     
     def delta_P(self, x: torch.Tensor, omega: torch.Tensor) -> torch.Tensor:
         return torch.ones(len(x), device=self.device)
+
+    # ------------------------------------------------------------------
+    # Training point proposal
+    # ------------------------------------------------------------------
+    def get_training_points(self, num_samples: int) -> torch.Tensor:
+        """Propose surface points for training based on gradient change.
+
+        Returns a [num_samples, 3] tensor of points in *local* CSG space.
+
+        Strategy (rudimentary but mindset-correct):
+          1. Sample candidate points uniformly over the conservative AABB.
+          2. Project them towards the CSG by taking a small SDF step.
+          3. Use |∇SDF| (approximated by finite differences via get_sdf)
+             as a gradient-change proxy.
+          4. Importance-sample num_samples points proportional to this
+             gradient magnitude so that high-change regions get finer
+             coverage ("baby steps"), low-change regions get fewer.
+        """
+
+        device = self.device
+        aabb = self.get_spatial_bound()
+        min_corner = aabb.min_corner
+        max_corner = aabb.max_corner
+
+        # 1) Uniform candidates in AABB
+        num_candidates = max(num_samples * 4, num_samples + 1)
+        u = torch.rand((num_candidates, 3), device=device)
+        pts = min_corner + u * (max_corner - min_corner)
+
+        # 2) Project towards surface using one SDF step
+        sdf_vals = self.get_sdf(pts)
+        eps = 1e-3 * (max_corner - min_corner).norm()
+
+        # Approximate gradient via central differences
+        grads = []
+        for axis in range(3):
+            offset = torch.zeros(3, device=device)
+            offset[axis] = eps
+            sdf_p = self.get_sdf(pts + offset)
+            sdf_m = self.get_sdf(pts - offset)
+            grads.append((sdf_p - sdf_m) / (2 * eps))
+        grad_vec = torch.stack(grads, dim=1)  # [N, 3]
+
+        # Move one small step towards surface to bias closer to boundary
+        step = torch.clamp(sdf_vals, -eps, eps).unsqueeze(1)
+        # Normalize gradient; avoid division by zero
+        grad_norm = torch.norm(grad_vec, dim=1, keepdim=True) + 1e-8
+        grad_dir = grad_vec / grad_norm
+        pts_proj = pts - step * grad_dir
+
+        # 3) Use gradient magnitude as importance weight
+        weights = grad_norm.squeeze(1).clamp(min=1e-6)
+        probs = weights / weights.sum()
+
+        # 4) Sample indices according to probs
+        idx = torch.multinomial(probs, num_samples, replacement=False)
+        return pts_proj[idx]
